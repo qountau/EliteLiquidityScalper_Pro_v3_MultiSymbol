@@ -133,7 +133,7 @@ namespace EliteLiquidityScalper
         [Parameter("InpShowPanel", Group = "=== General ===", DefaultValue = true)] // MQL5:3523 On-chart dashboard
         public bool InpShowPanel { get; set; }
 
-        [Parameter("InpPanelCorner", Group = "=== General ===", DefaultValue = CORNER_LEFT_UPPER)] // MQL5:3524 Dashboard corner
+        [Parameter("InpPanelCorner", Group = "=== General ===", DefaultValue = ENUM_BASE_CORNER.CORNER_LEFT_UPPER)] // MQL5:3524 Dashboard corner
         public ENUM_BASE_CORNER InpPanelCorner { get; set; }
 
         [Parameter("InpPanelX", Group = "=== General ===", DefaultValue = 8)] // MQL5:3525 Dashboard X offset, pixels
@@ -172,13 +172,13 @@ namespace EliteLiquidityScalper
         [Parameter("InpDrawCandidates", Group = "=== Chart visualization (v3.14) ===", DefaultValue = true)] // MQL5:3537 Draw armed candidates (entry/SL/TP2 + plate)
         public bool InpDrawCandidates { get; set; }
 
-        [Parameter("InpDrawCandMinTier", Group = "=== Chart visualization (v3.14) ===", DefaultValue = DRAW_MIN_WATCH)] // MQL5:3538 Draw candidates at/above tier
+        [Parameter("InpDrawCandMinTier", Group = "=== Chart visualization (v3.14) ===", DefaultValue = ENUM_DRAW_TIER_MIN.DRAW_MIN_WATCH)] // MQL5:3538 Draw candidates at/above tier
         public ENUM_DRAW_TIER_MIN InpDrawCandMinTier { get; set; }
 
         [Parameter("InpDrawPositions", Group = "=== Chart visualization (v3.14) ===", DefaultValue = true)] // MQL5:3539 Draw open-position entry tags
         public bool InpDrawPositions { get; set; }
 
-        [Parameter("InpDrawTheme", Group = "=== Chart visualization (v3.14) ===", DefaultValue = DRAW_THEME_DARK)] // MQL5:3540 Color preset (DARK / LIGHT)
+        [Parameter("InpDrawTheme", Group = "=== Chart visualization (v3.14) ===", DefaultValue = ENUM_DRAW_THEME.DRAW_THEME_DARK)] // MQL5:3540 Color preset (DARK / LIGHT)
         public ENUM_DRAW_THEME InpDrawTheme { get; set; }
 
         [Parameter("InpDrawLabels", Group = "=== Chart visualization (v3.14) ===", DefaultValue = true)] // MQL5:3541 Text labels on zones and lines
@@ -229,7 +229,7 @@ namespace EliteLiquidityScalper
         #endregion
 
         #region "=== Portfolio risk (v3) ===" (8 params)
-        [Parameter("InpRiskBase", Group = "=== Portfolio risk (v3) ===", DefaultValue = RISK_BASE_BALANCE)] // MQL5:3559 Sizing base: deposited balance / equity
+        [Parameter("InpRiskBase", Group = "=== Portfolio risk (v3) ===", DefaultValue = ENUM_RISK_BASE.RISK_BASE_BALANCE)] // MQL5:3559 Sizing base: deposited balance / equity
         public ENUM_RISK_BASE InpRiskBase { get; set; }
 
         [Parameter("InpPortMaxPos", Group = "=== Portfolio risk (v3) ===", DefaultValue = 8)] // MQL5:3560 v4.55 [AWARE]: RENAMED+8 - wider portfolio (v4.52 ran 6)
@@ -568,7 +568,7 @@ namespace EliteLiquidityScalper
         [Parameter("InpOpModeEnable", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = true)] // MQL5:3680 Adaptive operating posture (agg/bal/def)
         public bool InpOpModeEnable { get; set; }
 
-        [Parameter("InpOpModeFixed", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = OPMODE_BALANCED)] // MQL5:3681 Fixed posture when adaptation off
+        [Parameter("InpOpModeFixed", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = ENUM_OP_MODE.OPMODE_BALANCED)] // MQL5:3681 Fixed posture when adaptation off
         public ENUM_OP_MODE InpOpModeFixed { get; set; }
 
         [Parameter("InpStatsCtxEnable", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = true)] // MQL5:3682 Contextual statistics with shrinkage
@@ -730,7 +730,7 @@ namespace EliteLiquidityScalper
         #endregion
 
         #region "=== Session engine (fixes #9, NEW-G) ===" (12 params)
-        [Parameter("InpSessionMode", Group = "=== Session engine (fixes #9, NEW-G) ===", DefaultValue = SESS_QUALITY)] // MQL5:3740 v4.55 [AWARE]: RENAMED; QUALITY grades every session through size (KILLZONE = opt-in block)
+        [Parameter("InpSessionMode", Group = "=== Session engine (fixes #9, NEW-G) ===", DefaultValue = ENUM_SESS_MODE.SESS_QUALITY)] // MQL5:3740 v4.55 [AWARE]: RENAMED; QUALITY grades every session through size (KILLZONE = opt-in block)
         public ENUM_SESS_MODE InpSessionMode { get; set; }
 
         [Parameter("InpGMTOffsetHours", Group = "=== Session engine (fixes #9, NEW-G) ===", DefaultValue = -99)] // MQL5:3741 Server-to-GMT offset hours (-99 = auto)
@@ -769,7 +769,7 @@ namespace EliteLiquidityScalper
         #endregion
 
         #region "=== Volume engine (fixes K2/NEW-K - soft factor) ===" (4 params)
-        [Parameter("InpVolumeMode", Group = "=== Volume engine (fixes K2/NEW-K - soft factor) ===", DefaultValue = VOL_SOFT)] // MQL5:3754 Volume gating model
+        [Parameter("InpVolumeMode", Group = "=== Volume engine (fixes K2/NEW-K - soft factor) ===", DefaultValue = ENUM_VOL_MODE.VOL_SOFT)] // MQL5:3754 Volume gating model
         public ENUM_VOL_MODE InpVolumeMode { get; set; }
 
         [Parameter("InpVolThinRatio", Group = "=== Volume engine (fixes K2/NEW-K - soft factor) ===", DefaultValue = 0.65)] // MQL5:3755 THIN regime below this ratio
@@ -865,7 +865,7 @@ namespace EliteLiquidityScalper
         #endregion
 
         #region "=== Scoring and tiers (fixes NEW-J) ===" (9 params)
-        [Parameter("InpThresholdMode", Group = "=== Scoring and tiers (fixes NEW-J) ===", DefaultValue = THR_ADAPTIVE)] // MQL5:3905 Threshold model
+        [Parameter("InpThresholdMode", Group = "=== Scoring and tiers (fixes NEW-J) ===", DefaultValue = ENUM_THR_MODE.THR_ADAPTIVE)] // MQL5:3905 Threshold model
         public ENUM_THR_MODE InpThresholdMode { get; set; }
 
         [Parameter("InpBaseScore", Group = "=== Scoring and tiers (fixes NEW-J) ===", DefaultValue = 50.0)] // MQL5:3906 Base confluence threshold
@@ -1138,7 +1138,7 @@ namespace EliteLiquidityScalper
         #endregion
 
         #region "=== News filter (fixes K5/NEW-Q) ===" (4 params)
-        [Parameter("InpNewsMode", Group = "=== News filter (fixes K5/NEW-Q) ===", DefaultValue = NEWS_OFF)] // MQL5:4075 News filter model
+        [Parameter("InpNewsMode", Group = "=== News filter (fixes K5/NEW-Q) ===", DefaultValue = ENUM_NEWS_MODE.NEWS_OFF)] // MQL5:4075 News filter model
         public ENUM_NEWS_MODE InpNewsMode { get; set; }
 
         [Parameter("InpNewsFile", Group = "=== News filter (fixes K5/NEW-Q) ===", DefaultValue = "els3_news.csv")] // MQL5:4076 CSV 3 cols ';': date;time;minutes (2026.01.15;13:30;45)
@@ -2230,7 +2230,7 @@ namespace EliteLiquidityScalper
         [Parameter("InpIFVGRetraceFirst", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = true)] // MQL5:6483 Route A entries demoted to shadow telemetry
         public bool InpIFVGRetraceFirst { get; set; }
 
-        [Parameter("InpIFVGSweepMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = IFVG_GATE_SOFT)] // MQL5:6484
+        [Parameter("InpIFVGSweepMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = ENUM_IFVG_GATE_MODE.IFVG_GATE_SOFT)] // MQL5:6484
         public ENUM_IFVG_GATE_MODE InpIFVGSweepMode { get; set; }
 
         [Parameter("InpIFVGRequireChoch", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = true)] // MQL5:6485 Live eligibility needs same-direction CHoCH
@@ -2239,7 +2239,7 @@ namespace EliteLiquidityScalper
         [Parameter("InpIFVGSpikeATR", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = 3.0)] // MQL5:6486 Spike veto: inversion bar range > x ATR (0=off)
         public double InpIFVGSpikeATR { get; set; }
 
-        [Parameter("InpIFVGKZMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = IFVG_GATE_SOFT)] // MQL5:6487
+        [Parameter("InpIFVGKZMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = ENUM_IFVG_GATE_MODE.IFVG_GATE_SOFT)] // MQL5:6487
         public ENUM_IFVG_GATE_MODE InpIFVGKZMode { get; set; }
 
         [Parameter("InpIFVGConflMin", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = 2)] // MQL5:6488 Confluence floor (of 6)
@@ -2611,7 +2611,7 @@ namespace EliteLiquidityScalper
         #endregion
 
         #region "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===" (13 params)
-        [Parameter("InpFPProfileV94", Group = "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===", DefaultValue = FP_PROF_AUTO)] // MQL5:6630 v4.94 [F94-9]: per-symbol profile source (AUTO = SymCtx.class map)
+        [Parameter("InpFPProfileV94", Group = "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===", DefaultValue = ENUM_FP_PROFILE.FP_PROF_AUTO)] // MQL5:6630 v4.94 [F94-9]: per-symbol profile source (AUTO = SymCtx.class map)
         public ENUM_FP_PROFILE InpFPProfileV94 { get; set; }
 
         [Parameter("InpFPTFSynthV94", Group = "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===", DefaultValue = "Minute5")] // MQL5:6631 SYNTHETIC preset: footprint TF (M5 floor - V75 measured: M1 is noise)

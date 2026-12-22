@@ -139,7 +139,7 @@ namespace EliteLiquidityScalper
             [Parameter("InpShowPanel", Group = "=== General ===", DefaultValue = true)] // MQL5:3523 On-chart dashboard
             public bool InpShowPanel { get; set; }
 
-            [Parameter("InpPanelCorner", Group = "=== General ===", DefaultValue = CORNER_LEFT_UPPER)] // MQL5:3524 Dashboard corner
+            [Parameter("InpPanelCorner", Group = "=== General ===", DefaultValue = ENUM_BASE_CORNER.CORNER_LEFT_UPPER)] // MQL5:3524 Dashboard corner
             public ENUM_BASE_CORNER InpPanelCorner { get; set; }
 
             [Parameter("InpPanelX", Group = "=== General ===", DefaultValue = 8)] // MQL5:3525 Dashboard X offset, pixels
@@ -178,13 +178,13 @@ namespace EliteLiquidityScalper
             [Parameter("InpDrawCandidates", Group = "=== Chart visualization (v3.14) ===", DefaultValue = true)] // MQL5:3537 Draw armed candidates (entry/SL/TP2 + plate)
             public bool InpDrawCandidates { get; set; }
 
-            [Parameter("InpDrawCandMinTier", Group = "=== Chart visualization (v3.14) ===", DefaultValue = DRAW_MIN_WATCH)] // MQL5:3538 Draw candidates at/above tier
+            [Parameter("InpDrawCandMinTier", Group = "=== Chart visualization (v3.14) ===", DefaultValue = ENUM_DRAW_TIER_MIN.DRAW_MIN_WATCH)] // MQL5:3538 Draw candidates at/above tier
             public ENUM_DRAW_TIER_MIN InpDrawCandMinTier { get; set; }
 
             [Parameter("InpDrawPositions", Group = "=== Chart visualization (v3.14) ===", DefaultValue = true)] // MQL5:3539 Draw open-position entry tags
             public bool InpDrawPositions { get; set; }
 
-            [Parameter("InpDrawTheme", Group = "=== Chart visualization (v3.14) ===", DefaultValue = DRAW_THEME_DARK)] // MQL5:3540 Color preset (DARK / LIGHT)
+            [Parameter("InpDrawTheme", Group = "=== Chart visualization (v3.14) ===", DefaultValue = ENUM_DRAW_THEME.DRAW_THEME_DARK)] // MQL5:3540 Color preset (DARK / LIGHT)
             public ENUM_DRAW_THEME InpDrawTheme { get; set; }
 
             [Parameter("InpDrawLabels", Group = "=== Chart visualization (v3.14) ===", DefaultValue = true)] // MQL5:3541 Text labels on zones and lines
@@ -235,7 +235,7 @@ namespace EliteLiquidityScalper
             #endregion
 
             #region "=== Portfolio risk (v3) ===" (8 params)
-            [Parameter("InpRiskBase", Group = "=== Portfolio risk (v3) ===", DefaultValue = RISK_BASE_BALANCE)] // MQL5:3559 Sizing base: deposited balance / equity
+            [Parameter("InpRiskBase", Group = "=== Portfolio risk (v3) ===", DefaultValue = ENUM_RISK_BASE.RISK_BASE_BALANCE)] // MQL5:3559 Sizing base: deposited balance / equity
             public ENUM_RISK_BASE InpRiskBase { get; set; }
 
             [Parameter("InpPortMaxPos", Group = "=== Portfolio risk (v3) ===", DefaultValue = 8)] // MQL5:3560 v4.55 [AWARE]: RENAMED+8 - wider portfolio (v4.52 ran 6)
@@ -574,7 +574,7 @@ namespace EliteLiquidityScalper
             [Parameter("InpOpModeEnable", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = true)] // MQL5:3680 Adaptive operating posture (agg/bal/def)
             public bool InpOpModeEnable { get; set; }
 
-            [Parameter("InpOpModeFixed", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = OPMODE_BALANCED)] // MQL5:3681 Fixed posture when adaptation off
+            [Parameter("InpOpModeFixed", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = ENUM_OP_MODE.OPMODE_BALANCED)] // MQL5:3681 Fixed posture when adaptation off
             public ENUM_OP_MODE InpOpModeFixed { get; set; }
 
             [Parameter("InpStatsCtxEnable", Group = "=== Signal Intelligence Core (v4.0) ===", DefaultValue = true)] // MQL5:3682 Contextual statistics with shrinkage
@@ -736,7 +736,7 @@ namespace EliteLiquidityScalper
             #endregion
 
             #region "=== Session engine (fixes #9, NEW-G) ===" (12 params)
-            [Parameter("InpSessionMode", Group = "=== Session engine (fixes #9, NEW-G) ===", DefaultValue = SESS_QUALITY)] // MQL5:3740 v4.55 [AWARE]: RENAMED; QUALITY grades every session through size (KILLZONE = opt-in block)
+            [Parameter("InpSessionMode", Group = "=== Session engine (fixes #9, NEW-G) ===", DefaultValue = ENUM_SESS_MODE.SESS_QUALITY)] // MQL5:3740 v4.55 [AWARE]: RENAMED; QUALITY grades every session through size (KILLZONE = opt-in block)
             public ENUM_SESS_MODE InpSessionMode { get; set; }
 
             [Parameter("InpGMTOffsetHours", Group = "=== Session engine (fixes #9, NEW-G) ===", DefaultValue = -99)] // MQL5:3741 Server-to-GMT offset hours (-99 = auto)
@@ -775,7 +775,7 @@ namespace EliteLiquidityScalper
             #endregion
 
             #region "=== Volume engine (fixes K2/NEW-K - soft factor) ===" (4 params)
-            [Parameter("InpVolumeMode", Group = "=== Volume engine (fixes K2/NEW-K - soft factor) ===", DefaultValue = VOL_SOFT)] // MQL5:3754 Volume gating model
+            [Parameter("InpVolumeMode", Group = "=== Volume engine (fixes K2/NEW-K - soft factor) ===", DefaultValue = ENUM_VOL_MODE.VOL_SOFT)] // MQL5:3754 Volume gating model
             public ENUM_VOL_MODE InpVolumeMode { get; set; }
 
             [Parameter("InpVolThinRatio", Group = "=== Volume engine (fixes K2/NEW-K - soft factor) ===", DefaultValue = 0.65)] // MQL5:3755 THIN regime below this ratio
@@ -871,7 +871,7 @@ namespace EliteLiquidityScalper
             #endregion
 
             #region "=== Scoring and tiers (fixes NEW-J) ===" (9 params)
-            [Parameter("InpThresholdMode", Group = "=== Scoring and tiers (fixes NEW-J) ===", DefaultValue = THR_ADAPTIVE)] // MQL5:3905 Threshold model
+            [Parameter("InpThresholdMode", Group = "=== Scoring and tiers (fixes NEW-J) ===", DefaultValue = ENUM_THR_MODE.THR_ADAPTIVE)] // MQL5:3905 Threshold model
             public ENUM_THR_MODE InpThresholdMode { get; set; }
 
             [Parameter("InpBaseScore", Group = "=== Scoring and tiers (fixes NEW-J) ===", DefaultValue = 50.0)] // MQL5:3906 Base confluence threshold
@@ -1144,7 +1144,7 @@ namespace EliteLiquidityScalper
             #endregion
 
             #region "=== News filter (fixes K5/NEW-Q) ===" (4 params)
-            [Parameter("InpNewsMode", Group = "=== News filter (fixes K5/NEW-Q) ===", DefaultValue = NEWS_OFF)] // MQL5:4075 News filter model
+            [Parameter("InpNewsMode", Group = "=== News filter (fixes K5/NEW-Q) ===", DefaultValue = ENUM_NEWS_MODE.NEWS_OFF)] // MQL5:4075 News filter model
             public ENUM_NEWS_MODE InpNewsMode { get; set; }
 
             [Parameter("InpNewsFile", Group = "=== News filter (fixes K5/NEW-Q) ===", DefaultValue = "els3_news.csv")] // MQL5:4076 CSV 3 cols ';': date;time;minutes (2026.01.15;13:30;45)
@@ -2236,7 +2236,7 @@ namespace EliteLiquidityScalper
             [Parameter("InpIFVGRetraceFirst", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = true)] // MQL5:6483 Route A entries demoted to shadow telemetry
             public bool InpIFVGRetraceFirst { get; set; }
 
-            [Parameter("InpIFVGSweepMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = IFVG_GATE_SOFT)] // MQL5:6484
+            [Parameter("InpIFVGSweepMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = ENUM_IFVG_GATE_MODE.IFVG_GATE_SOFT)] // MQL5:6484
             public ENUM_IFVG_GATE_MODE InpIFVGSweepMode { get; set; }
 
             [Parameter("InpIFVGRequireChoch", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = true)] // MQL5:6485 Live eligibility needs same-direction CHoCH
@@ -2245,7 +2245,7 @@ namespace EliteLiquidityScalper
             [Parameter("InpIFVGSpikeATR", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = 3.0)] // MQL5:6486 Spike veto: inversion bar range > x ATR (0=off)
             public double InpIFVGSpikeATR { get; set; }
 
-            [Parameter("InpIFVGKZMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = IFVG_GATE_SOFT)] // MQL5:6487
+            [Parameter("InpIFVGKZMode", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = ENUM_IFVG_GATE_MODE.IFVG_GATE_SOFT)] // MQL5:6487
             public ENUM_IFVG_GATE_MODE InpIFVGKZMode { get; set; }
 
             [Parameter("InpIFVGConflMin", Group = "=== IFVG Pro Model (v4.49 lineage, kept) ===", DefaultValue = 2)] // MQL5:6488 Confluence floor (of 6)
@@ -2617,7 +2617,7 @@ namespace EliteLiquidityScalper
             #endregion
 
             #region "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===" (13 params)
-            [Parameter("InpFPProfileV94", Group = "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===", DefaultValue = FP_PROF_AUTO)] // MQL5:6630 v4.94 [F94-9]: per-symbol profile source (AUTO = SymCtx.class map)
+            [Parameter("InpFPProfileV94", Group = "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===", DefaultValue = ENUM_FP_PROFILE.FP_PROF_AUTO)] // MQL5:6630 v4.94 [F94-9]: per-symbol profile source (AUTO = SymCtx.class map)
             public ENUM_FP_PROFILE InpFPProfileV94 { get; set; }
 
             [Parameter("InpFPTFSynthV94", Group = "=== v4.94 FLOW FORGE market-class profiles (FFPresets port) ===", DefaultValue = "Minute5")] // MQL5:6631 SYNTHETIC preset: footprint TF (M5 floor - V75 measured: M1 is noise)
@@ -3319,6 +3319,16 @@ namespace EliteLiquidityScalper
         IFC_SYNTH    = 4,   // Boom/Crash, Volatility 75, Step, Jump ...
         IFC_CRYPTO   = 5,
         IFC_OTHER    = 6
+        }
+
+    // ---- BuiltinEnums.cs ----
+        // MQL5 ENUM_BASE_CORNER (chart corner for objects/panel placement).
+        public enum ENUM_BASE_CORNER
+        {
+            CORNER_LEFT_LOWER = 0,
+            CORNER_LEFT_UPPER = 1,
+            CORNER_RIGHT_LOWER = 2,
+            CORNER_RIGHT_UPPER = 3
         }
 
     // ---- Constants.Generated.cs ----
@@ -4030,7 +4040,7 @@ namespace EliteLiquidityScalper
         {
             public const double UnitsPerLotFx = 100000.0;
 
-            // Lots -> units for a symbol with arbitrary VolumeMin/VolumeStep (cTrader units).
+            // Lots -> units for a symbol with arbitrary VolumeInUnitsMin/Step (cTrader units).
             public static long LotsToUnits(Symbol symbol, double lots)
             {
                 double units = lots * symbol.QuantityToVolumeInUnits(1.0);
@@ -4089,8 +4099,8 @@ namespace EliteLiquidityScalper
         {
             // ---- parsed/derived from Parameters (resolved once in OnStart) ----
             private long _magicNumber;          // from InpMagicNumber (string param)
-            private bool _isNetting;            // Account.IsNetting snapshot
-            private bool _isHedging;            // !IsNetting
+            private bool _isNetting;            // AccountType.Netted snapshot
+            private bool _isHedging;            // account model is Hedged
             private MqlLog _log;
 
             // ---- account snapshot (mirrors g_equity/g_balance/g_freeMargin) ----
@@ -4099,8 +4109,12 @@ namespace EliteLiquidityScalper
             private double _freeMargin;
 
             // ---- scan cadence (mirrors SCAN_SLOW_MS/SCAN_FAST_MS + hysteresis) ----
+            // D3 seam: UpdateScanPeriod (adaptive 1 Hz / 250 ms flip) reads/writes
+            // these. Suppression is temporary and is removed when D3 lands (SR-023).
+    #pragma warning disable 169, 414
             private int _scanPeriodMs = 1000;
             private long _scanLastFlipUnix;
+    #pragma warning restore 169, 414
 
             protected override void OnStart()
             {
@@ -4119,7 +4133,7 @@ namespace EliteLiquidityScalper
                 }
 
                 // Account model detection (v4.70 [V70-4] guard equivalent).
-                _isNetting = Account.IsNetting;
+                _isNetting = Account.AccountType == AccountType.Netted;
                 _isHedging = !_isNetting;
                 _log.Print(MqlString.StringFormat("ELS3 ACCOUNT: type=%s hedging=%s (basket/fleet require hedging)",
                     _isNetting ? "NETTING" : "HEDGING", _isHedging ? "YES" : "NO"));
@@ -4226,11 +4240,7 @@ namespace EliteLiquidityScalper
             private Bars[] _cBarsM1;
             private Bars[] _cBarsM15;
             private Bars[] _cBarsH4;
-            private AverageTrueRange[] _cAtrM1;
-            private AverageTrueRange[] _cAtrM15;
-            private AverageTrueRange[] _cAtrH4;
-            private double[] _lastBid;
-            private double[] _lastAsk;
+            private DateTime[] _lastQuoteT;
 
             // ================= LIFECYCLE DISPATCH =================
             // ModuleInit/ModuleDeinit are implemented ONCE here; per-drop partials
@@ -4277,11 +4287,8 @@ namespace EliteLiquidityScalper
                 _cBarsM1 = new Bars[ElsConstants.MAX_SYMBOLS];
                 _cBarsM15 = new Bars[ElsConstants.MAX_SYMBOLS];
                 _cBarsH4 = new Bars[ElsConstants.MAX_SYMBOLS];
-                _cAtrM1 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
-                _cAtrM15 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
-                _cAtrH4 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
-                _lastBid = new double[ElsConstants.MAX_SYMBOLS];
-                _lastAsk = new double[ElsConstants.MAX_SYMBOLS];
+                _lastQuoteT = new DateTime[ElsConstants.MAX_SYMBOLS];
+                for (int qi = 0; qi < _lastQuoteT.Length; qi++) _lastQuoteT[qi] = Unix0;
                 g_symCount = 0;
                 g_chartCtxIdx = -1;
                 DetectBroker();
@@ -4476,10 +4483,12 @@ namespace EliteLiquidityScalper
                 var names = new List<string>();
                 try
                 {
-                    foreach (Symbol s in Symbols)
+                    // cTrader API: Symbols enumerates broker symbol-NAME strings
+                    // (official Symbols Sample: string indexer + GetSymbol(name)).
+                    foreach (string name in Symbols)
                     {
                         if (names.Count >= maxProbe) break;
-                        names.Add(s.Name);
+                        if (!string.IsNullOrEmpty(name)) names.Add(name);
                     }
                 }
                 catch { /* enumeration unsupported: fuzzy passes degrade gracefully */ }
@@ -4685,9 +4694,9 @@ namespace EliteLiquidityScalper
                     S.tickSize = cs.TickSize;
                     S.contract = cs.LotSize;
                     double lot = cs.LotSize > 0 ? cs.LotSize : 100000.0;
-                    S.volMin = cs.VolumeMin / lot;
-                    S.volMax = cs.VolumeMax / lot;
-                    S.volStep = cs.VolumeStep / lot;
+                    S.volMin = cs.VolumeInUnitsMin / lot;
+                    S.volMax = cs.VolumeInUnitsMax / lot;
+                    S.volStep = cs.VolumeInUnitsStep / lot;
                     S.stopsLevel = 0;        // SR-014: cTrader exposes no stops/freeze
                     S.freezeLevel = 0;       // level; FinalizeStops uses spread/ATR floors
                 }
@@ -4739,8 +4748,8 @@ namespace EliteLiquidityScalper
                     for (int d = 0; d < 2; d++)
                         S.coolUntil[a, d] = Unix0;
 
-                S.regime = ENUM_REGIME.REGIME_RANGING;
-                S.regimeCand = ENUM_REGIME.REGIME_RANGING;
+                S.regime = (int)ENUM_REGIME.REGIME_RANGING;
+                S.regimeCand = (int)ENUM_REGIME.REGIME_RANGING;
                 S.regimeCandBars = 0; S.regimeBars = 0;
                 S.regimePending = false; S.regimeConf = 0.0;
                 S.biasH4 = 0; S.biasH1 = 0; S.biasM5 = 0;
@@ -4750,12 +4759,13 @@ namespace EliteLiquidityScalper
                 S.selfIdx = -1;
                 S.fastRange = 0.0; S.slowRange = 0.0;
                 S.liqAboveBest = 0.0; S.liqBelowBest = 0.0;
-                S.liqAboveClass = ENUM_LIQ_CLASS.LIQ_INTERNAL;
-                S.liqBelowClass = ENUM_LIQ_CLASS.LIQ_INTERNAL;
+                S.liqAboveClass = (int)ENUM_LIQ_CLASS.LIQ_INTERNAL;
+                S.liqBelowClass = (int)ENUM_LIQ_CLASS.LIQ_INTERNAL;
                 S.liqAboveQ = 0.0; S.liqBelowQ = 0.0;
                 ReNew(S.swTrack); S.swTrackCount = 0; S.swNextId = 0;
 
-                ReNew(S.liq); ReNew(S.liqPoolPx);
+                ReNew(S.liq);
+                Array.Clear(S.liqPoolPx, 0, S.liqPoolPx.Length);
                 S.liqCount = 0; S.liqNextId = 1;
                 S.liqTotalCreated = 0; S.liqTotalExpired = 0;
                 S.liqLastRegBar = Unix0; S.liqLastTgtId = 0; S.liqLastTgtQual = 0.0;
@@ -4823,9 +4833,9 @@ namespace EliteLiquidityScalper
                 c.reject_code = ENUM_REJECT.REJ_NONE;
                 c.src_zone_id = 0; c.src_zone_high = 0.0; c.src_zone_low = 0.0;
                 c.chain_id = 0; c.chain_len = 0; c.env_mod = 1.0;
-                c.regime = ENUM_REGIME.REGIME_RANGING;
-                c.stage = ENUM_CAND_STAGE.STAGE_DETECTED;
-                c.sw_class = ENUM_SWEEP_CLASS.SWCLS_NONE;
+                c.regime = (int)ENUM_REGIME.REGIME_RANGING;
+                c.stage = (int)ENUM_CAND_STAGE.STAGE_DETECTED;
+                c.sw_class = (int)ENUM_SWEEP_CLASS.SWCLS_NONE;
                 c.pool_id = 0; c.sweep_id = 0; c.disp_id = 0; c.break_id = 0;
                 c.react_score = 0.0; c.zone_q = 0.0;
                 c.target_pool_id = 0;
@@ -4839,18 +4849,16 @@ namespace EliteLiquidityScalper
             {
                 if (!S.enabled) return;
                 int si = S.selfIdx;
-                int period = Math.Max(2, InpATRPeriod);
                 try
                 {
                     _cSym[si] = SafeGetSymbol(S.sym);
                     _cBarsM1[si] = MarketData.GetBars(TimeFrame.Minute, S.sym);
                     _cBarsM15[si] = MarketData.GetBars(TimeFrame.Minute15, S.sym);
-                    if (_cBarsM1[si] == null || _cBarsM15[si] == null)
+                    if (_cSym[si] == null || _cBarsM1[si] == null || _cBarsM15[si] == null ||
+                        _cBarsM1[si].Count < 30 || _cBarsM15[si].Count < 5)
                         throw new Exception("bars unavailable");
-                    _cAtrM1[si] = Indicators.AverageTrueRange(_cBarsM1[si], period, MovingAverageType.Simple);
-                    _cAtrM15[si] = Indicators.AverageTrueRange(_cBarsM15[si], period, MovingAverageType.Simple);
-                    if (_cAtrM1[si] == null || _cAtrM15[si] == null)
-                        throw new Exception("ATR null");
+                    // ATR/RSI are computed manually (exact Wilder parity with iATR/
+                    // iRSI); the int fields keep their MQL5 valid/invalid semantics.
                     S.atrH = 1; S.atr15H = 1;
                 }
                 catch (Exception ex)
@@ -4864,11 +4872,10 @@ namespace EliteLiquidityScalper
                 try
                 {
                     _cBarsH4[si] = MarketData.GetBars(TimeFrame.Hour4, S.sym);
-                    _cAtrH4[si] = _cBarsH4[si] != null
-                        ? Indicators.AverageTrueRange(_cBarsH4[si], period, MovingAverageType.Simple) : null;
-                    if (_cAtrH4[si] == null) throw new Exception("H4-ATR null");
+                    if (_cBarsH4[si] == null || _cBarsH4[si].Count < 30)
+                        throw new Exception("H4 bars unavailable");
                     S.atrH4H = 1;
-                    S.rsiH = 1;   // RSI values computed manually (Wilder) in D3;
+                    S.rsiH = 1;
                 }
                 catch (Exception ex)
                 {
@@ -4876,6 +4883,32 @@ namespace EliteLiquidityScalper
                         "(" + S.sym + ") RSI/H4-ATR handle failed - " +
                         "divergence and H4 regime checks degraded to fail-safe, err=" + ex.Message);
                 }
+            }
+
+            // Exact Wilder ATR over a newest-first bar list, evaluated at the last
+            // CLOSED bar ([1]) - matches MQL5 CopyBuffer(atrH,0,1,2)[0] bit-for-bit
+            // given identical bars (seeded SMA over the oldest `period` TRs, then
+            // Wilder smoothing forward). Returns 0 when history is insufficient.
+            private double AtrWilder(List<MqlRates> bars, int period)
+            {
+                if (bars == null || period < 1) return 0.0;
+                int closed = bars.Count - 1;   // exclude forming bar [0]
+                if (closed < period + 2) return 0.0;
+                int last = closed - 1;
+                int first = last - period + 1;
+                if (first < 2) return 0.0;
+                double sum = 0.0;
+                for (int i = first; i <= last; i++)
+                    sum += TrueRange(bars[i].High, bars[i].Low, bars[i + 1].Close);
+                double atr = sum / period;
+                for (int i = first - 1; i >= 1; i--)
+                    atr = (atr * (period - 1) + TrueRange(bars[i].High, bars[i].Low, bars[i + 1].Close)) / period;
+                return atr;
+            }
+
+            private double TrueRange(double h, double l, double pc)
+            {
+                return Math.Max(h - l, Math.Max(Math.Abs(h - pc), Math.Abs(l - pc)));
             }
 
             // ================= UNIVERSE BUILD (MQL5:13637+) =================
@@ -5778,7 +5811,7 @@ namespace EliteLiquidityScalper
 
             public StatsCounters()
             {
-                rejections = new int[ElsConstants.REJ_COUNT];
+                rejections = new int[(int)ENUM_REJECT.REJ_COUNT];
             }
         }
 

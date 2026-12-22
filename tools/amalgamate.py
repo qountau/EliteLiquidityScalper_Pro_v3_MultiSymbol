@@ -12,8 +12,8 @@ ROOT = pathlib.Path("ctrader/EliteLiquidityScalper")
 OUT = pathlib.Path("ctrader/EliteLiquidityScalperProV3.cBot.cs")
 
 ORDER = [
-    "Parameters.Generated.cs", "Enums.Generated.cs", "Constants.Generated.cs",
-    "MqlCompat.cs", "RobotShell.cs",
+    "Parameters.Generated.cs", "Enums.Generated.cs", "BuiltinEnums.cs",
+    "Constants.Generated.cs", "MqlCompat.cs", "RobotShell.cs",
 ]
 
 def main():

@@ -8,7 +8,7 @@
 //  OnChartEvent       -> (UI module; chart-object controls)
 //
 // Account model: hedging fully supported (basket/fleet). Netting is DETECTED
-// (Account.IsNetting) and hedging-only layers self-disable with a loud journal,
+// (Account.AccountType) and hedging-only layers self-disable with a loud journal,
 // exactly like the EA's v4.70 [V70-4] guard.
 
 using System;
@@ -21,8 +21,8 @@ namespace EliteLiquidityScalper
     {
         // ---- parsed/derived from Parameters (resolved once in OnStart) ----
         private long _magicNumber;          // from InpMagicNumber (string param)
-        private bool _isNetting;            // Account.IsNetting snapshot
-        private bool _isHedging;            // !IsNetting
+        private bool _isNetting;            // AccountType.Netted snapshot
+        private bool _isHedging;            // account model is Hedged
         private MqlLog _log;
 
         // ---- account snapshot (mirrors g_equity/g_balance/g_freeMargin) ----
@@ -31,8 +31,12 @@ namespace EliteLiquidityScalper
         private double _freeMargin;
 
         // ---- scan cadence (mirrors SCAN_SLOW_MS/SCAN_FAST_MS + hysteresis) ----
+        // D3 seam: UpdateScanPeriod (adaptive 1 Hz / 250 ms flip) reads/writes
+        // these. Suppression is temporary and is removed when D3 lands (SR-023).
+#pragma warning disable 169, 414
         private int _scanPeriodMs = 1000;
         private long _scanLastFlipUnix;
+#pragma warning restore 169, 414
 
         protected override void OnStart()
         {
@@ -51,7 +55,7 @@ namespace EliteLiquidityScalper
             }
 
             // Account model detection (v4.70 [V70-4] guard equivalent).
-            _isNetting = Account.IsNetting;
+            _isNetting = Account.AccountType == AccountType.Netted;
             _isHedging = !_isNetting;
             _log.Print(MqlString.StringFormat("ELS3 ACCOUNT: type=%s hedging=%s (basket/fleet require hedging)",
                 _isNetting ? "NETTING" : "HEDGING", _isHedging ? "YES" : "NO"));

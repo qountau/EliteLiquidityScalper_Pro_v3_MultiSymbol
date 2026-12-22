@@ -22,14 +22,44 @@ def cs_type(mql):
         return "DateTime"
     return mql  # primitives, nested structs, enums, MqlRates/MqlTick keep names
 
+def build_size_maps(text):
+    defines = set(re.findall(r"^#define\s+(\w+)", text, re.M))
+    members = {}  # enum member -> enum type
+    cur = None
+    for ln in text.split("\n"):
+        s = ln.rstrip("\r").strip()
+        m = re.match(r"^enum\s+(\w+)(.*)$", s)
+        if m:
+            cur = m.group(1)
+            rest = m.group(2).split("//")[0]
+            for mm in re.findall(r"([A-Za-z_][A-Za-z0-9_]*)", rest):
+                if mm != cur:
+                    members.setdefault(mm, cur)
+            if "};" in s:
+                cur = None  # single-line enum
+            continue
+        if cur and re.match(r"^\};", s):
+            cur = None
+            continue
+        if cur:
+            code = s.split("//")[0]
+            for mm in re.findall(r"([A-Za-z_][A-Za-z0-9_]*)", code):
+                if mm != cur:
+                    members.setdefault(mm, cur)
+    return defines, members
+
+SIZE_DEFINES = set()
+SIZE_ENUMMEMBERS = {}
+
 def size_expr(tok):
     tok = tok.strip()
     if re.fullmatch(r"\d+", tok):
         return tok
-    if tok == "ARCH_COUNT":
-        return "(int)ENUM_ARCHETYPE.ARCH_COUNT"
-    # #define consts live in ElsConstants; bare const refs need qualification
-    return f"ElsConstants.{tok}"
+    if tok in SIZE_DEFINES:
+        return f"ElsConstants.{tok}"
+    if tok in SIZE_ENUMMEMBERS:
+        return f"(int){SIZE_ENUMMEMBERS[tok]}.{tok}"
+    raise SystemExit(f"UNRESOLVED array-size token: {tok!r}")
 
 def safe(name):
     return "@" + name if name in RESERVED else name
@@ -68,7 +98,10 @@ def parse_members(body):
     return members
 
 def main():
-    lines = SRC.read_text(encoding="utf-8", errors="replace").split("\n")
+    global SIZE_DEFINES, SIZE_ENUMMEMBERS
+    text = SRC.read_text(encoding="utf-8", errors="replace")
+    SIZE_DEFINES, SIZE_ENUMMEMBERS = build_size_maps(text)
+    lines = text.split("\n")
     structs = []
     i = 0
     while i < len(lines):

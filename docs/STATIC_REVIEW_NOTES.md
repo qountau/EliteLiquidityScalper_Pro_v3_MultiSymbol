@@ -121,7 +121,8 @@ Status: OPEN
 BrokerSymbolNames uses foreach over Symbols + GetSymbol. If the user's
 cTrader version lacks enumeration, fuzzy/compact fallbacks degrade
 gracefully (exact+alias+suffix passes unaffected). Report at first build.
-Status: OPEN
+RESOLVED by user build D2 + SR-022: enumeration exists and yields strings.
+Status: RESOLVED
 
 ### SR-018 — RSI via manual Wilder (D3), not cTrader Rsi
 Avoids MovingAverageType/smoothing mismatches; S.rsiH = bars-available flag.
@@ -131,3 +132,55 @@ Status: OPEN
 Seeded SMA + forward Wilder smoothing on identical bars. Verify numerically
 in backtest (F-022).
 Status: OPEN
+
+### SR-020 — C# requires qualified enum defaults (user build D2: CS0103/CS0246)
+MQL5 bare enum members in input defaults do not transfer to C#.
+gen_params now emits EnumType.Member for all 12 enum-typed defaults, and the
+MQL5 built-in ENUM_BASE_CORNER is ported 1:1 to BuiltinEnums.cs (member names
++ values). STANDING RULE: every MQL5 built-in enum referenced anywhere in
+the port must resolve in BuiltinEnums.cs (checked per drop).
+Status: FIXED (user-build verification pending)
+
+### SR-021 — Enum sentinels are not #defines (user build D2: CS0117)
+REJ_COUNT / ARCH_COUNT are members of ENUM_REJECT / ENUM_ARCHETYPE, not
+#define constants. gen_structs now classifies every struct array-size token
+against the #define list + full enum-member map, emits
+(int)ENUM_X.SENTINEL for enum sizes, and aborts fail-closed (SystemExit) on
+any unresolvable token instead of guessing ElsConstants.
+Status: FIXED (user-build verification pending)
+
+### SR-022 — cTrader Symbols enumerates NAME strings (user build D2: CS0030)
+Verified against Spotware's official Symbols Sample (string indexer +
+GetSymbol(name)): foreach over Symbols yields strings, not Symbol objects.
+BrokerSymbolNames now uses foreach (string name in Symbols). The try/catch
+graceful-degradation is retained for older API versions. Resolves SR-017's
+open version question: enumeration exists in the user's cTrader version.
+Status: FIXED (user-build verification pending)
+
+### SR-023 — Account/volume API corrections (user build D2: CS1061/CS0618)
+Account model: Account.AccountType == AccountType.Netted (verified against
+the EarnForex PositionSizer production cBot; Account.IsNetting does not
+exist). Volumes: obsolete Symbol.VolumeMin/Max/Step -> VolumeInUnitsMin/
+Max/Step (verified against Spotware's official TradeType Sample); lots =
+units / LotSize is preserved, S.volMin/volMax/volStep stay in lots 1:1 with
+MQL5. The two scan-cadence fields (_scanPeriodMs/_scanLastFlipUnix) are a D3
+UpdateScanPeriod seam and carry a documented temporary #pragma (169,414)
+that is removed when D3 lands.
+Status: FIXED (user-build verification pending)
+
+### SR-024 — int fields holding enums need explicit casts (user build D2: CS0266)
+MQL5 assigns enum members to int struct fields implicitly; C# needs (int).
+7 sites cast at assignment, storage stays int 1:1 with MQL5 (S.regime,
+S.regimeCand, S.liqAboveClass, S.liqBelowClass, c.regime, c.stage,
+c.sw_class). STANDING RULE for future drops: assigning any ENUM_X.Y to an
+int-typed field/variable/parameter requires an explicit (int) cast.
+Status: FIXED (user-build verification pending)
+
+### SR-025 — PROCESS: one edit per file per message + grep-verify
+Batched same-file edits were observed to be lossy (last-write-wins): the D2
+_lastQuoteT declaration, AtrWilder/TrueRange definitions, CtxCreateHandles
+rewrite and liqPoolPx fix were reported successful but did not persist,
+producing orphan usages (user build D2: CS0103). All were re-applied singly
+and grep-verified in the fix build. Going forward: never batch edits to the
+same file; verify every edit with grep before proceeding.
+Status: PROCESS ADOPTED

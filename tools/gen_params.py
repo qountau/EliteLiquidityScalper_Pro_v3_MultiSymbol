@@ -66,9 +66,9 @@ def csharp_default(mql_type, name, default):
     if mql_type == "ENUM_TIMEFRAMES":
         assert d in TF_MAP, f"{name}: unmapped timeframe {d!r}"
         return f'"{TF_MAP[d]}"'
-    # custom enum: keep member name
+    # custom enum: C# requires qualification (MQL5 bare members don't resolve)
     assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", d), f"{name}: bad enum default {d!r}"
-    return d
+    return f"{mql_type}.{d}"
 
 def main():
     text = SRC.read_text(encoding="utf-8", errors="replace")

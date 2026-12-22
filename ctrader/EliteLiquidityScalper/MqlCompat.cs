@@ -411,7 +411,7 @@ namespace EliteLiquidityScalper
     {
         public const double UnitsPerLotFx = 100000.0;
 
-        // Lots -> units for a symbol with arbitrary VolumeMin/VolumeStep (cTrader units).
+        // Lots -> units for a symbol with arbitrary VolumeInUnitsMin/Step (cTrader units).
         public static long LotsToUnits(Symbol symbol, double lots)
         {
             double units = lots * symbol.QuantityToVolumeInUnits(1.0);

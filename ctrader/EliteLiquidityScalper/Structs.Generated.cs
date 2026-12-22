@@ -476,7 +476,7 @@ namespace EliteLiquidityScalper
 
         public StatsCounters()
         {
-            rejections = new int[ElsConstants.REJ_COUNT];
+            rejections = new int[(int)ENUM_REJECT.REJ_COUNT];
         }
     }
 

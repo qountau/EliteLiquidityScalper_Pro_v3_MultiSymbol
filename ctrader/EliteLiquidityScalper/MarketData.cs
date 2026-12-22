@@ -10,7 +10,7 @@
 // cTrader mappings (see STATIC_REVIEW_NOTES SR-012..SR-019):
 //  SymbolSelect/SymbolInfo* -> Symbols.GetSymbol + Symbol properties
 //  CopyRates/iTime           -> MarketData.GetBars (copied newest-first)
-//  iATR/iRSI handles         -> Indicators.* per-symbol instances (side tables)
+//  iATR/iRSI handles         -> manual Wilder computations (exact parity)
 //  tick.time                 -> Server.Time at observation (quote-change tracked)
 
 using System;
@@ -41,11 +41,7 @@ namespace EliteLiquidityScalper
         private Bars[] _cBarsM1;
         private Bars[] _cBarsM15;
         private Bars[] _cBarsH4;
-        private AverageTrueRange[] _cAtrM1;
-        private AverageTrueRange[] _cAtrM15;
-        private AverageTrueRange[] _cAtrH4;
-        private double[] _lastBid;
-        private double[] _lastAsk;
+        private DateTime[] _lastQuoteT;
 
         // ================= LIFECYCLE DISPATCH =================
         // ModuleInit/ModuleDeinit are implemented ONCE here; per-drop partials
@@ -92,11 +88,8 @@ namespace EliteLiquidityScalper
             _cBarsM1 = new Bars[ElsConstants.MAX_SYMBOLS];
             _cBarsM15 = new Bars[ElsConstants.MAX_SYMBOLS];
             _cBarsH4 = new Bars[ElsConstants.MAX_SYMBOLS];
-            _cAtrM1 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
-            _cAtrM15 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
-            _cAtrH4 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
-            _lastBid = new double[ElsConstants.MAX_SYMBOLS];
-            _lastAsk = new double[ElsConstants.MAX_SYMBOLS];
+            _lastQuoteT = new DateTime[ElsConstants.MAX_SYMBOLS];
+            for (int qi = 0; qi < _lastQuoteT.Length; qi++) _lastQuoteT[qi] = Unix0;
             g_symCount = 0;
             g_chartCtxIdx = -1;
             DetectBroker();
@@ -291,10 +284,12 @@ namespace EliteLiquidityScalper
             var names = new List<string>();
             try
             {
-                foreach (Symbol s in Symbols)
+                // cTrader API: Symbols enumerates broker symbol-NAME strings
+                // (official Symbols Sample: string indexer + GetSymbol(name)).
+                foreach (string name in Symbols)
                 {
                     if (names.Count >= maxProbe) break;
-                    names.Add(s.Name);
+                    if (!string.IsNullOrEmpty(name)) names.Add(name);
                 }
             }
             catch { /* enumeration unsupported: fuzzy passes degrade gracefully */ }
@@ -500,9 +495,9 @@ namespace EliteLiquidityScalper
                 S.tickSize = cs.TickSize;
                 S.contract = cs.LotSize;
                 double lot = cs.LotSize > 0 ? cs.LotSize : 100000.0;
-                S.volMin = cs.VolumeMin / lot;
-                S.volMax = cs.VolumeMax / lot;
-                S.volStep = cs.VolumeStep / lot;
+                S.volMin = cs.VolumeInUnitsMin / lot;
+                S.volMax = cs.VolumeInUnitsMax / lot;
+                S.volStep = cs.VolumeInUnitsStep / lot;
                 S.stopsLevel = 0;        // SR-014: cTrader exposes no stops/freeze
                 S.freezeLevel = 0;       // level; FinalizeStops uses spread/ATR floors
             }
@@ -554,8 +549,8 @@ namespace EliteLiquidityScalper
                 for (int d = 0; d < 2; d++)
                     S.coolUntil[a, d] = Unix0;
 
-            S.regime = ENUM_REGIME.REGIME_RANGING;
-            S.regimeCand = ENUM_REGIME.REGIME_RANGING;
+            S.regime = (int)ENUM_REGIME.REGIME_RANGING;
+            S.regimeCand = (int)ENUM_REGIME.REGIME_RANGING;
             S.regimeCandBars = 0; S.regimeBars = 0;
             S.regimePending = false; S.regimeConf = 0.0;
             S.biasH4 = 0; S.biasH1 = 0; S.biasM5 = 0;
@@ -565,12 +560,13 @@ namespace EliteLiquidityScalper
             S.selfIdx = -1;
             S.fastRange = 0.0; S.slowRange = 0.0;
             S.liqAboveBest = 0.0; S.liqBelowBest = 0.0;
-            S.liqAboveClass = ENUM_LIQ_CLASS.LIQ_INTERNAL;
-            S.liqBelowClass = ENUM_LIQ_CLASS.LIQ_INTERNAL;
+            S.liqAboveClass = (int)ENUM_LIQ_CLASS.LIQ_INTERNAL;
+            S.liqBelowClass = (int)ENUM_LIQ_CLASS.LIQ_INTERNAL;
             S.liqAboveQ = 0.0; S.liqBelowQ = 0.0;
             ReNew(S.swTrack); S.swTrackCount = 0; S.swNextId = 0;
 
-            ReNew(S.liq); ReNew(S.liqPoolPx);
+            ReNew(S.liq);
+            Array.Clear(S.liqPoolPx, 0, S.liqPoolPx.Length);
             S.liqCount = 0; S.liqNextId = 1;
             S.liqTotalCreated = 0; S.liqTotalExpired = 0;
             S.liqLastRegBar = Unix0; S.liqLastTgtId = 0; S.liqLastTgtQual = 0.0;
@@ -638,9 +634,9 @@ namespace EliteLiquidityScalper
             c.reject_code = ENUM_REJECT.REJ_NONE;
             c.src_zone_id = 0; c.src_zone_high = 0.0; c.src_zone_low = 0.0;
             c.chain_id = 0; c.chain_len = 0; c.env_mod = 1.0;
-            c.regime = ENUM_REGIME.REGIME_RANGING;
-            c.stage = ENUM_CAND_STAGE.STAGE_DETECTED;
-            c.sw_class = ENUM_SWEEP_CLASS.SWCLS_NONE;
+            c.regime = (int)ENUM_REGIME.REGIME_RANGING;
+            c.stage = (int)ENUM_CAND_STAGE.STAGE_DETECTED;
+            c.sw_class = (int)ENUM_SWEEP_CLASS.SWCLS_NONE;
             c.pool_id = 0; c.sweep_id = 0; c.disp_id = 0; c.break_id = 0;
             c.react_score = 0.0; c.zone_q = 0.0;
             c.target_pool_id = 0;
@@ -654,18 +650,16 @@ namespace EliteLiquidityScalper
         {
             if (!S.enabled) return;
             int si = S.selfIdx;
-            int period = Math.Max(2, InpATRPeriod);
             try
             {
                 _cSym[si] = SafeGetSymbol(S.sym);
                 _cBarsM1[si] = MarketData.GetBars(TimeFrame.Minute, S.sym);
                 _cBarsM15[si] = MarketData.GetBars(TimeFrame.Minute15, S.sym);
-                if (_cBarsM1[si] == null || _cBarsM15[si] == null)
+                if (_cSym[si] == null || _cBarsM1[si] == null || _cBarsM15[si] == null ||
+                    _cBarsM1[si].Count < 30 || _cBarsM15[si].Count < 5)
                     throw new Exception("bars unavailable");
-                _cAtrM1[si] = Indicators.AverageTrueRange(_cBarsM1[si], period, MovingAverageType.Simple);
-                _cAtrM15[si] = Indicators.AverageTrueRange(_cBarsM15[si], period, MovingAverageType.Simple);
-                if (_cAtrM1[si] == null || _cAtrM15[si] == null)
-                    throw new Exception("ATR null");
+                // ATR/RSI are computed manually (exact Wilder parity with iATR/
+                // iRSI); the int fields keep their MQL5 valid/invalid semantics.
                 S.atrH = 1; S.atr15H = 1;
             }
             catch (Exception ex)
@@ -679,11 +673,10 @@ namespace EliteLiquidityScalper
             try
             {
                 _cBarsH4[si] = MarketData.GetBars(TimeFrame.Hour4, S.sym);
-                _cAtrH4[si] = _cBarsH4[si] != null
-                    ? Indicators.AverageTrueRange(_cBarsH4[si], period, MovingAverageType.Simple) : null;
-                if (_cAtrH4[si] == null) throw new Exception("H4-ATR null");
+                if (_cBarsH4[si] == null || _cBarsH4[si].Count < 30)
+                    throw new Exception("H4 bars unavailable");
                 S.atrH4H = 1;
-                S.rsiH = 1;   // RSI values computed manually (Wilder) in D3;
+                S.rsiH = 1;
             }
             catch (Exception ex)
             {
@@ -691,6 +684,32 @@ namespace EliteLiquidityScalper
                     "(" + S.sym + ") RSI/H4-ATR handle failed - " +
                     "divergence and H4 regime checks degraded to fail-safe, err=" + ex.Message);
             }
+        }
+
+        // Exact Wilder ATR over a newest-first bar list, evaluated at the last
+        // CLOSED bar ([1]) - matches MQL5 CopyBuffer(atrH,0,1,2)[0] bit-for-bit
+        // given identical bars (seeded SMA over the oldest `period` TRs, then
+        // Wilder smoothing forward). Returns 0 when history is insufficient.
+        private double AtrWilder(List<MqlRates> bars, int period)
+        {
+            if (bars == null || period < 1) return 0.0;
+            int closed = bars.Count - 1;   // exclude forming bar [0]
+            if (closed < period + 2) return 0.0;
+            int last = closed - 1;
+            int first = last - period + 1;
+            if (first < 2) return 0.0;
+            double sum = 0.0;
+            for (int i = first; i <= last; i++)
+                sum += TrueRange(bars[i].High, bars[i].Low, bars[i + 1].Close);
+            double atr = sum / period;
+            for (int i = first - 1; i >= 1; i--)
+                atr = (atr * (period - 1) + TrueRange(bars[i].High, bars[i].Low, bars[i + 1].Close)) / period;
+            return atr;
+        }
+
+        private double TrueRange(double h, double l, double pc)
+        {
+            return Math.Max(h - l, Math.Max(Math.Abs(h - pc), Math.Abs(l - pc)));
         }
 
         // ================= UNIVERSE BUILD (MQL5:13637+) =================
