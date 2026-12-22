@@ -324,10 +324,12 @@ namespace EliteLiquidityScalper
             _tradeableCache = new Dictionary<string, bool>();
             try
             {
-                // cTrader API: Symbols enumerates broker symbol-NAME strings
-                // (official Symbols Sample: string indexer + GetSymbol(name)).
-                foreach (string name in Symbols)
+                // cTrader API: int indexer yields broker symbol-NAME strings
+                // (official Symbols Sample pattern, used verbatim: for+i+Count).
+                // Enumeration is quiet - it downloads nothing (SR-027).
+                for (int si = 0; si < Symbols.Count; si++)
                 {
+                    string name = Symbols[si];
                     if (_catalog.Count >= 5000) break;   // safety bound, catalogued once
                     if (string.IsNullOrEmpty(name)) continue;
                     _catalog.Add(name);
@@ -377,13 +379,20 @@ namespace EliteLiquidityScalper
             else g_symSuffix = "";
             List<string> all = BrokerSymbolNames(400);
             int probe = Math.Min(all.Count, 400);
+            // D2.3 (SR-027): a bare EURUSD in the catalog is POSITIVE
+            // evidence of a no-suffix broker (cTrader Pepperstone) and
+            // must clear a wrong broker-name default (e.g. ".m"). A
+            // suffixed EURUSD anywhere still wins (MT5 behavior kept).
+            bool sawBare = false;
+            string preScan = g_symSuffix;
             for (int i = 0; i < probe; i++)
             {
                 string un = MqlString.StringToUpper(all[i]);
                 int p = MqlString.StringFind(un, "EURUSD");
                 if (p < 0) continue;
                 string tail = MqlString.StringSubstr(un, p + 6);
-                if (MqlString.StringLen(tail) == 0 || MqlString.StringLen(tail) > 4) continue;
+                if (MqlString.StringLen(tail) > 4) continue;
+                if (MqlString.StringLen(tail) == 0) { sawBare = true; continue; }
                 int c1 = MqlString.StringGetCharacter(tail, 0);
                 if (c1 >= '0' && c1 <= '9') continue;
                 if (tail == ".M") { g_symSuffix = ".m"; break; }
@@ -397,6 +406,7 @@ namespace EliteLiquidityScalper
                 if (tail == ".R") { g_symSuffix = ".r"; break; }
                 if (tail == "!") { g_symSuffix = "!"; break; }
             }
+            if (g_symSuffix == preScan && sawBare) g_symSuffix = "";
             g_symPrefix = "";
         }
 
@@ -490,22 +500,40 @@ namespace EliteLiquidityScalper
             List<string> all = BrokerSymbolNames(int.MaxValue);
             foreach (string a in aliases)
             {
-                string best = "";
+                // D2.3 (SR-027): NAME-ONLY pre-filter (no API calls, no
+                // downloads). MQL5 keeps the SHORTEST tradeable prefix
+                // match, so probing the matches shortest-first and
+                // returning the first tradeable hit reproduces MQL5
+                // exactly with ~1 probe instead of ~2000.
+                var matches = new List<string>();
                 foreach (string nm in all)
                 {
                     string un = MqlString.StringToUpper(nm);
                     if (MqlString.StringFind(un, a) != 0) continue;
-                    if (!SymTradeable(nm)) continue;
-                    if (best == "" || MqlString.StringLen(nm) < MqlString.StringLen(best)) best = nm;
+                    matches.Add(nm);
                 }
-                if (best != "") return best;
+                // Stable shortest-first extraction (strict < keeps the
+                // earliest catalog entry on ties, exactly like MQL5).
+                while (matches.Count > 0)
+                {
+                    int bi = 0;
+                    for (int k = 1; k < matches.Count; k++)
+                        if (MqlString.StringLen(matches[k]) < MqlString.StringLen(matches[bi])) bi = k;
+                    string m = matches[bi];
+                    matches.RemoveAt(bi);
+                    if (SymTradeable(m)) return m;
+                }
             }
             string reqComp = SynCompact(requested);
             if (MqlString.StringLen(reqComp) > 0)
                 foreach (string nm2 in all)
                 {
-                    if (!SymTradeable(nm2)) continue;
-                    if (SynCompact(nm2) == reqComp) return nm2;
+                    // D2.3 (SR-027): name-only compact comparison FIRST;
+                    // the API probe runs solely for compact-matches
+                    // (MQL5 returns the first tradeable one in catalog
+                    // order - preserved exactly, ~0-2 probes total).
+                    if (SynCompact(nm2) != reqComp) continue;
+                    if (SymTradeable(nm2)) return nm2;
                 }
             whyNot = "no tradeable variant at this broker";
             return "";

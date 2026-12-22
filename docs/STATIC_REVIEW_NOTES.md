@@ -200,4 +200,24 @@ the catalog return false WITHOUT touching the API; tradeable verdicts
 legacy direct probe if enumeration is unsupported. STANDING RULE for future
 drops: never call Symbols.GetSymbol / MarketData.GetBars with a name not
 first confirmed present in the session catalog.
+Status: SUPERSEDED by SR-027 (catalog-wide probing removed entirely)
+
+### SR-027 — never probe the broker catalog; listed candidates + winners only (D2.2 runtime)
+The official Symbols Sample proves Symbols[i] yields valid GetSymbol keys,
+yet the D2.2 user run showed the first ~7 probes succeeding and ALL ~2000
+subsequent catalog probes failing "Symbol not found" - consistent with
+server/client flood-protection under 2000 rapid-fire probes (memoized to one
+per name, still 2000). Enumeration itself is quiet and downloads nothing, so
+D2.3 keeps the one quiet enumeration (now using the sample's verbatim
+for+i+Count pattern) but the fuzzy-prefix and compact passes became NAME-ONLY
+matching over the cached list: fuzzy collects prefix-matches and probes them
+shortest-first (stable ties), returning the first tradeable hit - exactly
+MQL5's "shortest tradeable" semantics; compact compares SynCompact first and
+probes only compact-matches in catalog order - exactly MQL5's first-match
+semantics. Total API probes per run drop from ~2000 to dozens, all aimed at
+listed-universe candidates or their single prospective winners; no bars are
+ever requested for non-listed symbols (user-directed). Same drop: suffix
+detection now treats a bare EURUSD in the catalog as positive no-suffix
+evidence clearing a wrong broker-name default (cTrader Pepperstone has no
+".m"); a suffixed EURUSD anywhere still wins, so MT5 behavior is unchanged.
 Status: FIXED (user-runtime verification pending)
