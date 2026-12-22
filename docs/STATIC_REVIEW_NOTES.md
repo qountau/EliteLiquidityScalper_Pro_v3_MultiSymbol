@@ -184,3 +184,20 @@ producing orphan usages (user build D2: CS0103). All were re-applied singly
 and grep-verified in the fix build. Going forward: never batch edits to the
 same file; verify every edit with grep before proceeding.
 Status: PROCESS ADOPTED
+
+### SR-026 — cTrader logs a platform error per GetSymbol/GetBars miss (D2.1 runtime flood)
+MQL5's SymbolSelect/SymbolInfoInteger probes are quiet, so the MQL5 resolver
+can probe hundreds of alias x suffix candidates freely. cTrader is not quiet:
+every Symbols.GetSymbol / MarketData.GetBars call naming a symbol the broker
+does not carry emits a platform "Failed to get symbol 'X'" error. D2.1 called
+ResolveCaseInsensitive (full catalog re-enumeration + probes) inside the
+alias x suffix loops (~200x per ResolveSymbol), flooding the log to the 300KB
+cap and disabling US30/NAS100. D2.2 fix, pass order unchanged (MQL5:5633+):
+enumerate the broker catalog ONCE per session into exact-case + UPPER-case
+lookup tables; resolve every candidate against the cache; names absent from
+the catalog return false WITHOUT touching the API; tradeable verdicts
+(SR-012) memoized per actual name. _catalogFailed fallback preserves the
+legacy direct probe if enumeration is unsupported. STANDING RULE for future
+drops: never call Symbols.GetSymbol / MarketData.GetBars with a name not
+first confirmed present in the session catalog.
+Status: FIXED (user-runtime verification pending)

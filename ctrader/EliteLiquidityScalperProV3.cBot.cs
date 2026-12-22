@@ -4232,6 +4232,20 @@ namespace EliteLiquidityScalper
             private string g_brokerName = "";
             private string g_symSuffix = "";
             private string g_symPrefix = "";
+            // ---- D2.2 resolver catalog cache (SR-026) ----
+            // cTrader logs a platform error for EVERY Symbols.GetSymbol /
+            // MarketData.GetBars call naming a symbol the broker does not
+            // carry (MQL5's SymbolSelect/SymbolInfoInteger probes are quiet).
+            // D2.1 probed ~200 alias x suffix candidates per request, which
+            // flooded the log and hit the 300KB cap. D2.2 enumerates the
+            // broker catalog ONCE, then resolves every candidate against the
+            // cache: names absent from the catalog return false WITHOUT
+            // touching the API, so the platform never logs a miss.
+            private List<string> _catalog = null;                    // actual-case broker names, session-cached
+            private HashSet<string> _catalogExact = null;            // exact-case membership
+            private Dictionary<string, string> _catalogUpper = null; // UPPER -> actual (first wins)
+            private Dictionary<string, bool> _tradeableCache = null; // actual name -> M1-history verdict
+            private bool _catalogFailed = false;                     // enumeration unsupported: direct-probe fallback
             private int g_acAliasN;
             private static readonly DateTime Unix0 = MqlTime.FromUnix(0);
 
@@ -4466,8 +4480,27 @@ namespace EliteLiquidityScalper
             private bool SymTradeable(string s)
             {
                 if (MqlString.StringLen(s) == 0) return false;
-                // cTrader has no TRADE_MODE_FULL flag; tradeable = resolvable symbol
-                // with available M1 history (SR-012).
+                // D2.2 (SR-026): catalog-gated probe. Names absent from the
+                // broker catalog return false WITHOUT touching the API, so
+                // cTrader never logs "Failed to get symbol" for a miss.
+                // Verdict (SR-012) is unchanged: resolvable symbol with
+                // available M1 history, now memoized per actual name.
+                string actual = CatalogResolve(s);
+                if (actual == "")
+                {
+                    if (!_catalogFailed) return false;
+                    return DirectTradeable(s);   // enumeration unsupported: legacy direct probe
+                }
+                if (_tradeableCache.TryGetValue(actual, out bool cached)) return cached;
+                bool ok = DirectTradeable(actual);
+                _tradeableCache[actual] = ok;
+                return ok;
+            }
+
+            // Single direct API probe; called ONLY for catalog members
+            // (plus the _catalogFailed fallback path).
+            private bool DirectTradeable(string s)
+            {
                 try
                 {
                     Symbol sym = Symbols.GetSymbol(s);
@@ -4478,20 +4511,52 @@ namespace EliteLiquidityScalper
                 catch { return false; }
             }
 
-            private List<string> BrokerSymbolNames(int maxProbe)
+            // Enumerate the broker catalog ONCE per session (bounded), then
+            // serve every membership test from memory. Enumeration itself is
+            // quiet; only GetSymbol/GetBars-on-a-missing-name log errors.
+            private void EnsureCatalog()
             {
-                var names = new List<string>();
+                if (_catalog != null || _catalogFailed) return;
+                _catalog = new List<string>();
+                _catalogExact = new HashSet<string>();
+                _catalogUpper = new Dictionary<string, string>();
+                _tradeableCache = new Dictionary<string, bool>();
                 try
                 {
                     // cTrader API: Symbols enumerates broker symbol-NAME strings
                     // (official Symbols Sample: string indexer + GetSymbol(name)).
                     foreach (string name in Symbols)
                     {
-                        if (names.Count >= maxProbe) break;
-                        if (!string.IsNullOrEmpty(name)) names.Add(name);
+                        if (_catalog.Count >= 5000) break;   // safety bound, catalogued once
+                        if (string.IsNullOrEmpty(name)) continue;
+                        _catalog.Add(name);
+                        _catalogExact.Add(name);
+                        string up = MqlString.StringToUpper(name);
+                        if (!_catalogUpper.ContainsKey(up)) _catalogUpper[up] = name;
                     }
                 }
-                catch { /* enumeration unsupported: fuzzy passes degrade gracefully */ }
+                catch { _catalogFailed = true; /* fuzzy passes degrade gracefully */ }
+            }
+
+            // Resolve a candidate to its actual-case broker name, or "":
+            // exact-case first, then case-insensitive. Pure memory lookup.
+            private string CatalogResolve(string cand)
+            {
+                EnsureCatalog();
+                if (_catalogFailed || _catalog == null) return "";
+                if (_catalogExact.Contains(cand)) return cand;
+                string up = MqlString.StringToUpper(cand);
+                if (_catalogUpper.TryGetValue(up, out string actual)) return actual;
+                return "";
+            }
+
+            private List<string> BrokerSymbolNames(int maxProbe)
+            {
+                EnsureCatalog();
+                var names = new List<string>();
+                if (_catalogFailed || _catalog == null) return names;
+                int n = Math.Min(_catalog.Count, Math.Max(0, maxProbe));
+                for (int i = 0; i < n; i++) names.Add(_catalog[i]);
                 return names;
             }
 
@@ -4649,10 +4714,11 @@ namespace EliteLiquidityScalper
             // uppercase. This preserves "case-insensitive matching" exactly.
             private string ResolveCaseInsensitive(string upperCand)
             {
-                List<string> all = BrokerSymbolNames(int.MaxValue);
-                foreach (string nm in all)
-                    if (MqlString.StringToUpper(nm) == upperCand && SymTradeable(nm))
-                        return nm;
+                // D2.2 (SR-026): pure catalog-dictionary lookup. The old body
+                // re-enumerated the whole broker catalog per candidate (called
+                // ~200x per ResolveSymbol) - the log-flood amplifier.
+                string actual = CatalogResolve(upperCand);
+                if (actual != "" && SymTradeable(actual)) return actual;
                 return "";
             }
 
