@@ -1,0 +1,10 @@
+# Original MQL5 source = client IP, authoritative copy lives in Google Drive.
+# NEVER commit the original strategy source to this public repo.
+google_drive/
+*.mq5
+*.mqh
+*.ex5
+*.set
+# Local-only analysis scratch
+migration/
+tools/__pycache__/
