@@ -4203,4 +4203,2686 @@ namespace EliteLiquidityScalper
             partial void HousekeepingTick();
         }
 
+    // ---- MarketData.cs ----
+        public static class MqlDefs
+        {
+            public const int INVALID_HANDLE = -1;
+        }
+
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // ---- D2 globals (MQL5 g_*) ----
+            private SymCtx[] g_ctx;
+            private int g_symCount;
+            private int g_chartCtxIdx = -1;
+            private string g_brokerName = "";
+            private string g_symSuffix = "";
+            private string g_symPrefix = "";
+            private int g_acAliasN;
+            private static readonly DateTime Unix0 = MqlTime.FromUnix(0);
+
+            // ---- cTrader handles (side tables; SymCtx stays 1:1 with MQL5) ----
+            private Symbol[] _cSym;
+            private Bars[] _cBarsM1;
+            private Bars[] _cBarsM15;
+            private Bars[] _cBarsH4;
+            private AverageTrueRange[] _cAtrM1;
+            private AverageTrueRange[] _cAtrM15;
+            private AverageTrueRange[] _cAtrH4;
+            private double[] _lastBid;
+            private double[] _lastAsk;
+
+            // ================= LIFECYCLE DISPATCH =================
+            // ModuleInit/ModuleDeinit are implemented ONCE here; per-drop partials
+            // (implemented by later drops) vanish until then. Pass partials
+            // (PortfolioPass/SymbolPassLoop/...) are implemented by the D11
+            // integration drop when every stage exists.
+            partial void ModuleInit()
+            {
+                ModuleInitD2();
+                ModuleInitD3(); ModuleInitD4(); ModuleInitD5(); ModuleInitD6();
+                ModuleInitD7(); ModuleInitD8(); ModuleInitD9(); ModuleInitD10();
+                ModuleInitD11();
+            }
+
+            partial void ModuleDeinit()
+            {
+                ModuleDeinitD11(); ModuleDeinitD10(); ModuleDeinitD9();
+                ModuleDeinitD8(); ModuleDeinitD7(); ModuleDeinitD6();
+                ModuleDeinitD5(); ModuleDeinitD4(); ModuleDeinitD3();
+                ModuleDeinitD2();
+            }
+
+            partial void ModuleInitD3(); partial void ModuleInitD4();
+            partial void ModuleInitD5(); partial void ModuleInitD6();
+            partial void ModuleInitD7(); partial void ModuleInitD8();
+            partial void ModuleInitD9(); partial void ModuleInitD10();
+            partial void ModuleInitD11();
+            partial void ModuleDeinitD2(); partial void ModuleDeinitD3();
+            partial void ModuleDeinitD4(); partial void ModuleDeinitD5();
+            partial void ModuleDeinitD6(); partial void ModuleDeinitD7();
+            partial void ModuleDeinitD8(); partial void ModuleDeinitD9();
+            partial void ModuleDeinitD10(); partial void ModuleDeinitD11();
+
+            // Engine-stage seams (implemented by their owning drops).
+            partial void ProcessClosedBar(SymCtx S, int shift);
+            partial void UpdateDynamicIndicators(SymCtx S);
+            partial void UpdateMTFContext(SymCtx S);
+
+            private void ModuleInitD2()
+            {
+                g_ctx = new SymCtx[ElsConstants.MAX_SYMBOLS];
+                for (int i = 0; i < g_ctx.Length; i++) g_ctx[i] = new SymCtx();
+                _cSym = new Symbol[ElsConstants.MAX_SYMBOLS];
+                _cBarsM1 = new Bars[ElsConstants.MAX_SYMBOLS];
+                _cBarsM15 = new Bars[ElsConstants.MAX_SYMBOLS];
+                _cBarsH4 = new Bars[ElsConstants.MAX_SYMBOLS];
+                _cAtrM1 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
+                _cAtrM15 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
+                _cAtrH4 = new AverageTrueRange[ElsConstants.MAX_SYMBOLS];
+                _lastBid = new double[ElsConstants.MAX_SYMBOLS];
+                _lastAsk = new double[ElsConstants.MAX_SYMBOLS];
+                g_symCount = 0;
+                g_chartCtxIdx = -1;
+                DetectBroker();
+                BuildUniverse();
+                PrintUniverseTable();
+            }
+
+            // ================= CLOCK =================
+            // MQL5: TimeCurrent/TimeTradeServer -> cTrader Server.Time (correct in
+            // live AND backtest). GmtNow/GMT-offset logic lands with D3 sessions.
+            private DateTime TimeCurrent() { return Server.Time; }
+            private DateTime TimeTradeServer() { return Server.Time; }
+
+            // ================= DIAGLOG (minimal; full ring/file in D10) =================
+            private void DiagLog(int sev, string sym, string msg)
+            {
+                if (!InpDiagEnabled && sev != ElsConstants.DIAG_ERR) return;
+                if (sev == ElsConstants.DIAG_INFO && !InpVerboseLogs) return;
+                string tag = sev == ElsConstants.DIAG_WARN ? "WARN"
+                    : sev == ElsConstants.DIAG_ERR ? "ERR"
+                    : sev == ElsConstants.DIAG_TRADE ? "TRADE"
+                    : sev == ElsConstants.DIAG_SYS ? "SYS" : "INFO";
+                _log.Print("ELS3 [" + tag + "] " + sym + ": " + msg);
+            }
+
+            // ================= SYMBOL CLASSIFICATION (MQL5:5851) =================
+            private ENUM_SYM_CLASS SymClassOf(string canonical)
+            {
+                string u = MqlString.StringToUpper(canonical);
+                if (MqlString.StringFind(u, "XAU") >= 0 || MqlString.StringFind(u, "XAG") >= 0 ||
+                    MqlString.StringFind(u, "XPT") >= 0 || MqlString.StringFind(u, "XPD") >= 0 ||
+                    u == "GOLD" || u == "SILVER" || u == "PLATINUM" || u == "PALLADIUM")
+                    return ENUM_SYM_CLASS.SYM_METAL;
+                if (MqlString.StringFind(u, "OIL") >= 0 || MqlString.StringFind(u, "WTI") >= 0 ||
+                    MqlString.StringFind(u, "BRENT") >= 0 || MqlString.StringFind(u, "CRUDE") >= 0 ||
+                    MqlString.StringFind(u, "NGAS") >= 0 || MqlString.StringFind(u, "NATGAS") >= 0 ||
+                    MqlString.StringFind(u, "GAS") >= 0)
+                    return ENUM_SYM_CLASS.SYM_ENERGY;
+                bool allAlpha = (MqlString.StringLen(u) == 6);
+                if (allAlpha)
+                    for (int i = 0; i < 6; i++)
+                    {
+                        int c = MqlString.StringGetCharacter(u, i);
+                        if (c < 'A' || c > 'Z') { allAlpha = false; break; }
+                    }
+                if (allAlpha) return ENUM_SYM_CLASS.SYM_FX;
+                if (InpSynEnable && SynFamilyOfName(u) != ENUM_SYN_FAMILY.SYNFAM_NONE)
+                    return ENUM_SYM_CLASS.SYM_SYNTHETIC;
+                bool hasDigit = false;
+                for (int i = 0; i < MqlString.StringLen(u); i++)
+                {
+                    int c = MqlString.StringGetCharacter(u, i);
+                    if (c >= '0' && c <= '9') { hasDigit = true; break; }
+                }
+                if (hasDigit) return ENUM_SYM_CLASS.SYM_INDEX;
+                return ENUM_SYM_CLASS.SYM_OTHER;
+            }
+
+            private string CorrGroupOf(string canonical, ENUM_SYM_CLASS cls)
+            {
+                if (cls == ENUM_SYM_CLASS.SYM_SYNTHETIC)
+                {
+                    ENUM_SYN_FAMILY f = SynFamilyOfName(canonical);
+                    if (f == ENUM_SYN_FAMILY.SYNFAM_BOOM) return "SYNBOOM";
+                    if (f == ENUM_SYN_FAMILY.SYNFAM_CRASH) return "SYNCRASH";
+                    if (f == ENUM_SYN_FAMILY.SYNFAM_VOL) return "SYNVOL";
+                    if (f == ENUM_SYN_FAMILY.SYNFAM_STEP) return "SYNSTEP";
+                    return "SYNOTHER";
+                }
+                if (cls == ENUM_SYM_CLASS.SYM_INDEX) return "INDEX";
+                if (cls == ENUM_SYM_CLASS.SYM_METAL) return "METAL";
+                if (cls == ENUM_SYM_CLASS.SYM_ENERGY) return "ENERGY";
+                string u = MqlString.StringToUpper(canonical);
+                if (MqlString.StringLen(u) == 6)
+                {
+                    string b = MqlString.StringSubstr(u, 0, 3);
+                    string q = MqlString.StringSubstr(u, 3, 3);
+                    if (b != "USD") return b;
+                    return q;
+                }
+                return "OTHER";
+            }
+
+            private double EffectiveRiskPct(SymCtx S)
+            {
+                if (S.riskOverride > 0.0) return S.riskOverride;
+                double mult = 1.0;
+                if (S.cls == ENUM_SYM_CLASS.SYM_SYNTHETIC) mult = InpSynRiskScale;
+                if (S.cls == ENUM_SYM_CLASS.SYM_INDEX) mult = InpIndexRiskScale;
+                else if (S.cls == ENUM_SYM_CLASS.SYM_METAL) mult = InpMetalRiskScale;
+                else if (S.cls == ENUM_SYM_CLASS.SYM_ENERGY) mult = InpEnergyRiskScale;
+                return InpRiskPercent * mult;
+            }
+
+            // ================= SYNTHETIC NAME HELPERS (MQL5:3795+) =================
+            private string SynCompact(string name)
+            {
+                string s = MqlString.StringToUpper(name ?? "");
+                var sb = new System.Text.StringBuilder();
+                for (int i = 0; i < MqlString.StringLen(s); i++)
+                {
+                    int c = MqlString.StringGetCharacter(s, i);
+                    if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))
+                        sb.Append((char)c);
+                }
+                return sb.ToString();
+            }
+
+            private ENUM_SYN_FAMILY SynFamilyOfName(string name)
+            {
+                string c = SynCompact(name);
+                int len = MqlString.StringLen(c);
+                if (len == 0) return ENUM_SYN_FAMILY.SYNFAM_NONE;
+                if (MqlString.StringFind(c, "BOOM") == 0) return ENUM_SYN_FAMILY.SYNFAM_BOOM;
+                if (MqlString.StringFind(c, "CRASH") == 0) return ENUM_SYN_FAMILY.SYNFAM_CRASH;
+                if (MqlString.StringFind(c, "STEP") == 0) return ENUM_SYN_FAMILY.SYNFAM_STEP;
+                if (MqlString.StringFind(c, "JUMP") == 0) return ENUM_SYN_FAMILY.SYNFAM_JUMP;
+                if (MqlString.StringFind(c, "RANGEBREAK") == 0 || MqlString.StringFind(c, "RANGEBRK") == 0)
+                    return ENUM_SYN_FAMILY.SYNFAM_RANGE;
+                if (MqlString.StringFind(c, "VOLATILITY") == 0) return ENUM_SYN_FAMILY.SYNFAM_VOL;
+                if (len > 3 && MqlString.StringFind(c, "VOL") == 0) return ENUM_SYN_FAMILY.SYNFAM_VOL;
+                if (MqlString.StringFind(c, "VIX") == 0) return ENUM_SYN_FAMILY.SYNFAM_VOL;
+                if (MqlString.StringGetCharacter(c, 0) == 'V' && len > 1)
+                {
+                    bool restDigits = true;
+                    for (int i = 1; i < len; i++)
+                    {
+                        int ch = MqlString.StringGetCharacter(c, i);
+                        if (ch < '0' || ch > '9') { restDigits = false; break; }
+                    }
+                    if (restDigits) return ENUM_SYN_FAMILY.SYNFAM_VOL;
+                }
+                return ENUM_SYN_FAMILY.SYNFAM_NONE;
+            }
+
+            private int SynSpacedAliases(string name, List<string> output)
+            {
+                output.Clear();
+                ENUM_SYN_FAMILY f = SynFamilyOfName(name);
+                string fam = "";
+                if (f == ENUM_SYN_FAMILY.SYNFAM_BOOM) fam = "Boom";
+                else if (f == ENUM_SYN_FAMILY.SYNFAM_CRASH) fam = "Crash";
+                else if (f == ENUM_SYN_FAMILY.SYNFAM_STEP) fam = "Step";
+                else if (f == ENUM_SYN_FAMILY.SYNFAM_JUMP) fam = "Jump";
+                else if (f == ENUM_SYN_FAMILY.SYNFAM_RANGE) fam = "Range Break";
+                else if (f == ENUM_SYN_FAMILY.SYNFAM_VOL) fam = "Volatility";
+                else return 0;
+                string c = SynCompact(name);
+                int len = MqlString.StringLen(c);
+                int ds = -1, de = len;
+                for (int i = 0; i < len; i++)
+                {
+                    int ch = MqlString.StringGetCharacter(c, i);
+                    bool isD = (ch >= '0' && ch <= '9');
+                    if (isD && ds < 0) ds = i;
+                    if (!isD && ds >= 0) { de = i; break; }
+                }
+                string num = (ds >= 0) ? MqlString.StringSubstr(c, ds, de - ds) : "";
+                if (f == ENUM_SYN_FAMILY.SYNFAM_STEP || num == "")
+                {
+                    output.Add((f == ENUM_SYN_FAMILY.SYNFAM_STEP) ? "Step Index" : fam + " Index");
+                    return 1;
+                }
+                output.Add(fam + " " + num + " Index");
+                output.Add(fam + " " + num);
+                return 2;
+            }
+
+            private bool SynIsSynthetic(string name)
+            {
+                return (InpSynEnable && SynFamilyOfName(name) != ENUM_SYN_FAMILY.SYNFAM_NONE);
+            }
+
+            // ================= BROKER DETECT + RESOLVER (MQL5:5489+) =================
+            private bool SymTradeable(string s)
+            {
+                if (MqlString.StringLen(s) == 0) return false;
+                // cTrader has no TRADE_MODE_FULL flag; tradeable = resolvable symbol
+                // with available M1 history (SR-012).
+                try
+                {
+                    Symbol sym = Symbols.GetSymbol(s);
+                    if (sym == null) return false;
+                    Bars b = MarketData.GetBars(TimeFrame.Minute, s);
+                    return b != null && b.Count > 0;
+                }
+                catch { return false; }
+            }
+
+            private List<string> BrokerSymbolNames(int maxProbe)
+            {
+                var names = new List<string>();
+                try
+                {
+                    foreach (Symbol s in Symbols)
+                    {
+                        if (names.Count >= maxProbe) break;
+                        names.Add(s.Name);
+                    }
+                }
+                catch { /* enumeration unsupported: fuzzy passes degrade gracefully */ }
+                return names;
+            }
+
+            private void DetectBroker()
+            {
+                g_brokerName = Account.BrokerName ?? "";
+                string c = MqlString.StringToLower(g_brokerName);
+                if (MqlString.StringFind(c, "icmarket") >= 0) g_symSuffix = ".m";
+                else if (MqlString.StringFind(c, "pepperstone") >= 0) g_symSuffix = ".m";
+                else if (MqlString.StringFind(c, "ftmo") >= 0) g_symSuffix = ".m";
+                else if (MqlString.StringFind(c, "fxtm") >= 0) g_symSuffix = ".m";
+                else if (MqlString.StringFind(c, "alpari") >= 0) g_symSuffix = ".m";
+                else if (MqlString.StringFind(c, "octa") >= 0) g_symSuffix = ".m";
+                else if (MqlString.StringFind(c, " tick ") >= 0 || MqlString.StringFind(c, "tickmill") >= 0) g_symSuffix = ".tm";
+                else if (MqlString.StringFind(c, "exness") >= 0) g_symSuffix = "";
+                else if (MqlString.StringFind(c, "deriv") >= 0 || MqlString.StringFind(c, "binary") >= 0) g_symSuffix = "";
+                else g_symSuffix = "";
+                List<string> all = BrokerSymbolNames(400);
+                int probe = Math.Min(all.Count, 400);
+                for (int i = 0; i < probe; i++)
+                {
+                    string un = MqlString.StringToUpper(all[i]);
+                    int p = MqlString.StringFind(un, "EURUSD");
+                    if (p < 0) continue;
+                    string tail = MqlString.StringSubstr(un, p + 6);
+                    if (MqlString.StringLen(tail) == 0 || MqlString.StringLen(tail) > 4) continue;
+                    int c1 = MqlString.StringGetCharacter(tail, 0);
+                    if (c1 >= '0' && c1 <= '9') continue;
+                    if (tail == ".M") { g_symSuffix = ".m"; break; }
+                    if (tail == "M") { g_symSuffix = "m"; break; }
+                    if (tail == "#") { g_symSuffix = "#"; break; }
+                    if (tail == "_") { g_symSuffix = "_"; break; }
+                    if (tail == "C") { g_symSuffix = "c"; break; }
+                    if (tail == ".") { g_symSuffix = "."; break; }
+                    if (tail == ".PRO") { g_symSuffix = ".pro"; break; }
+                    if (tail == ".ECN") { g_symSuffix = ".ecn"; break; }
+                    if (tail == ".R") { g_symSuffix = ".r"; break; }
+                    if (tail == "!") { g_symSuffix = "!"; break; }
+                }
+                g_symPrefix = "";
+            }
+
+            private int AliasList(string req, List<string> output)
+            {
+                output.Clear();
+                string r = MqlString.StringToUpper(req);
+                output.Add(r);
+                var add = new List<string>();
+                var synAl = new List<string>();
+                SynSpacedAliases(r, synAl);
+                foreach (string a2 in synAl)
+                {
+                    if (add.Count >= ElsConstants.MAX_ALIASES) break;
+                    add.Add(a2);
+                }
+                string[] extra = null;
+                if (r == "US30") extra = new[] { "DJ30", "DOW30", "DJI", "WS30", "US30CASH" };
+                else if (r == "NAS100") extra = new[] { "USTEC", "NDX100", "US100", "NAS100CASH", "TECH100" };
+                else if (r == "SPX500") extra = new[] { "US500", "SP500", "SPX", "US500CASH" };
+                else if (r == "GER40") extra = new[] { "DAX40", "DE40", "GER30", "DAX", "DAX30", "DE30" };
+                else if (r == "UK100") extra = new[] { "FTSE100", "UK100CASH" };
+                else if (r == "FRA40") extra = new[] { "CAC40", "FR40" };
+                else if (r == "EU50") extra = new[] { "STOXX50", "EUSTX50" };
+                else if (r == "JPN225") extra = new[] { "NIKKEI225", "JP225" };
+                else if (r == "AUS200") extra = new[] { "ASX200", "AU200" };
+                else if (r == "HK50") extra = new[] { "HSI", "HK50CASH" };
+                else if (r == "US2000") extra = new[] { "RUSSELL2000", "US2000CASH" };
+                else if (r == "XAUUSD") extra = new[] { "GOLD", "GOLDUSD" };
+                else if (r == "XAGUSD") extra = new[] { "SILVER", "SILVERUSD" };
+                else if (r == "XPTUSD") extra = new[] { "PLATINUM" };
+                else if (r == "XPDUSD") extra = new[] { "PALLADIUM" };
+                else if (r == "USOIL") extra = new[] { "WTI", "CRUDOIL", "CL", "USOIL.SPOT" };
+                else if (r == "UKOIL") extra = new[] { "BRENT", "UKOIL.SPOT" };
+                else if (r == "NGAS") extra = new[] { "NATGAS", "NATURALGAS" };
+                if (extra != null)
+                    foreach (string e in extra)
+                    {
+                        if (add.Count >= ElsConstants.MAX_ALIASES + 8) break;
+                        add.Add(e);
+                    }
+                output.AddRange(add);
+                return output.Count;
+            }
+
+            private int BuildSuffixList(List<string> output)
+            {
+                output.Clear();
+                string[] list = { "", g_symSuffix, ".m", "m", ".cash", "cash", ".", "#", "_", "c", ".pro", ".ecn" };
+                foreach (string s in list)
+                {
+                    bool dup = false;
+                    foreach (string k in output) if (k == s) { dup = true; break; }
+                    if (!dup) output.Add(s);
+                }
+                return output.Count;
+            }
+
+            private string ResolveSymbol(string requested, out string whyNot)
+            {
+                whyNot = "";
+                if (MqlString.StringLen(requested) == 0) { whyNot = "empty name"; return ""; }
+                if (SymTradeable(requested)) return requested;
+                var aliases = new List<string>();
+                var sufs = new List<string>();
+                AliasList(requested, aliases);
+                BuildSuffixList(sufs);
+                foreach (string a in aliases)
+                    foreach (string s in sufs)
+                    {
+                        if (s == "") continue;
+                        string cand = a + s;
+                        // aliases are UPPERCASE; broker names may be mixed-case:
+                        // probe exact, then case-insensitive scan for the candidate.
+                        if (SymTradeable(cand)) return cand;
+                        string ci = ResolveCaseInsensitive(cand);
+                        if (ci != "") return ci;
+                    }
+                foreach (string a in aliases)
+                {
+                    if (SymTradeable(a)) return a;
+                    string ci = ResolveCaseInsensitive(a);
+                    if (ci != "") return ci;
+                }
+                if (MqlString.StringLen(g_symPrefix) > 0)
+                    foreach (string a in aliases)
+                    {
+                        string cand = g_symPrefix + a;
+                        if (SymTradeable(cand)) return cand;
+                    }
+                List<string> all = BrokerSymbolNames(int.MaxValue);
+                foreach (string a in aliases)
+                {
+                    string best = "";
+                    foreach (string nm in all)
+                    {
+                        string un = MqlString.StringToUpper(nm);
+                        if (MqlString.StringFind(un, a) != 0) continue;
+                        if (!SymTradeable(nm)) continue;
+                        if (best == "" || MqlString.StringLen(nm) < MqlString.StringLen(best)) best = nm;
+                    }
+                    if (best != "") return best;
+                }
+                string reqComp = SynCompact(requested);
+                if (MqlString.StringLen(reqComp) > 0)
+                    foreach (string nm2 in all)
+                    {
+                        if (!SymTradeable(nm2)) continue;
+                        if (SynCompact(nm2) == reqComp) return nm2;
+                    }
+                whyNot = "no tradeable variant at this broker";
+                return "";
+            }
+
+            // cTrader symbol lookup is case-sensitive; the MQL5 alias matrix is
+            // uppercase. This preserves "case-insensitive matching" exactly.
+            private string ResolveCaseInsensitive(string upperCand)
+            {
+                List<string> all = BrokerSymbolNames(int.MaxValue);
+                foreach (string nm in all)
+                    if (MqlString.StringToUpper(nm) == upperCand && SymTradeable(nm))
+                        return nm;
+                return "";
+            }
+
+            // ================= CONTEXT LIFECYCLE (MQL5:5945+) =================
+            private int FindCtxBySymbol(string sym)
+            {
+                if (MqlString.StringLen(sym) == 0) return -1;
+                for (int i = 0; i < g_symCount; i++)
+                    if (g_ctx[i].sym == sym) return i;
+                return -1;
+            }
+
+            private void ReNew<T>(T[] arr) where T : new()
+            {
+                for (int i = 0; i < arr.Length; i++) arr[i] = new T();
+            }
+
+            private void InitSymCtx(SymCtx S, string canonical, string resolved,
+                ENUM_SYM_CLASS cls, bool scanEnabled, bool managedOnly, double riskOverride)
+            {
+                S.canon = canonical;
+                S.sym = resolved;
+                S.cls = cls;
+                S.corrGroup = CorrGroupOf(canonical, cls);
+                S.isSyn = (cls == ENUM_SYM_CLASS.SYM_SYNTHETIC);
+                S.synFam = S.isSyn ? SynFamilyOfName(canonical) : ENUM_SYN_FAMILY.SYNFAM_NONE;
+                S.scanEnabled = scanEnabled;
+                S.managedOnly = managedOnly;
+                S.enabled = (MqlString.StringLen(resolved) > 0);
+                S.status = S.enabled ? "OK" : "N/A";
+                S.riskOverride = riskOverride;
+                S.listOrder = g_symCount;
+
+                Symbol cs = S.enabled ? SafeGetSymbol(resolved) : null;
+                if (cs != null)
+                {
+                    S.point = cs.TickSize;   // SR-013: cTrader TickSize ~= MT5 point
+                    S.digits = cs.Digits;
+                    S.tickSize = cs.TickSize;
+                    S.contract = cs.LotSize;
+                    double lot = cs.LotSize > 0 ? cs.LotSize : 100000.0;
+                    S.volMin = cs.VolumeMin / lot;
+                    S.volMax = cs.VolumeMax / lot;
+                    S.volStep = cs.VolumeStep / lot;
+                    S.stopsLevel = 0;        // SR-014: cTrader exposes no stops/freeze
+                    S.freezeLevel = 0;       // level; FinalizeStops uses spread/ATR floors
+                }
+                else
+                {
+                    S.point = 0; S.digits = 0; S.tickSize = 0; S.contract = 0;
+                    S.volMin = 0; S.volMax = 0; S.volStep = 0;
+                    S.stopsLevel = 0; S.freezeLevel = 0;
+                }
+
+                S.m1.Clear();
+                S.m15.Clear();
+                S.tick = new MqlTick();
+                S.atrH = MqlDefs.INVALID_HANDLE;
+                S.atr15H = MqlDefs.INVALID_HANDLE;
+                S.atr = 0.0; S.atr15 = 0.0;
+                S.atrFresh = false;
+                S.lastM1Bar = Unix0; S.lastM15Bar = Unix0; S.lastEngBar = Unix0;
+                S.caughtUpBars = 0; S.skippedBars = 0;
+                S.evictedEvents = 0; S.evictedSwings = 0;
+                S.newM1 = false; S.newM15 = false;
+                S.warmupDone = false; S.dataOK = false;
+                S.staleSec = 0; S.lastDiag = "";
+
+                S.spreadPts = 0.0; S.spreadBase = 0.0;
+                S.spreadTicks = 0; S.spreadSpike = false;
+
+                Array.Clear(S.volWindow, 0, S.volWindow.Length);
+                S.volWinIdx = 0; S.volWinCount = 0;
+                S.volAvg = 0.0; S.volRatio = 1.0;
+                S.volRegime = ENUM_VOLUME_REGIME.VOL_NORMAL;
+
+                ReNew(S.sh); ReNew(S.sl2);
+                S.shCount = 0; S.slCount = 0;
+                S.structState = ENUM_STRUCT_DIR.STRUCT_NEUTRAL;
+                S.lastSHprice = 0.0; S.lastSHtime = Unix0; S.lastSHvalid = false;
+                S.lastSLprice = 0.0; S.lastSLtime = Unix0; S.lastSLvalid = false;
+                S.freshEvtDir = 0; S.freshEvtTime = Unix0; S.freshIsChoch = false;
+
+                S.htfBias = ENUM_HTF_BIAS.HTF_NEUTRAL;
+                S.htfStrength = 0.0; S.htfFresh = false;
+
+                ReNew(S.zones); S.zoneCount = 0;
+                ReNew(S.events); S.evHead = 0;
+
+                for (int k = 0; k < ElsConstants.MAX_CANDIDATES; k++) ClearCandidate(S.cands[k]);
+                S.candCount = 0;
+                for (int a = 0; a < (int)ENUM_ARCHETYPE.ARCH_COUNT; a++)
+                    for (int d = 0; d < 2; d++)
+                        S.coolUntil[a, d] = Unix0;
+
+                S.regime = ENUM_REGIME.REGIME_RANGING;
+                S.regimeCand = ENUM_REGIME.REGIME_RANGING;
+                S.regimeCandBars = 0; S.regimeBars = 0;
+                S.regimePending = false; S.regimeConf = 0.0;
+                S.biasH4 = 0; S.biasH1 = 0; S.biasM5 = 0;
+                S.biasH4Valid = false; S.biasH1Valid = false; S.biasM5Valid = false;
+                S.mtfH4Stamp = Unix0; S.mtfH1Stamp = Unix0; S.mtfM5Stamp = Unix0;
+                S.mtfAlign = 0.0; S.mtfAlignAbs = 0.0; S.mtfConflict = false;
+                S.selfIdx = -1;
+                S.fastRange = 0.0; S.slowRange = 0.0;
+                S.liqAboveBest = 0.0; S.liqBelowBest = 0.0;
+                S.liqAboveClass = ENUM_LIQ_CLASS.LIQ_INTERNAL;
+                S.liqBelowClass = ENUM_LIQ_CLASS.LIQ_INTERNAL;
+                S.liqAboveQ = 0.0; S.liqBelowQ = 0.0;
+                ReNew(S.swTrack); S.swTrackCount = 0; S.swNextId = 0;
+
+                ReNew(S.liq); ReNew(S.liqPoolPx);
+                S.liqCount = 0; S.liqNextId = 1;
+                S.liqTotalCreated = 0; S.liqTotalExpired = 0;
+                S.liqLastRegBar = Unix0; S.liqLastTgtId = 0; S.liqLastTgtQual = 0.0;
+
+                ReNew(S.sbreak);
+                S.sbreakCount = 0; S.sbreakNextId = 1; S.sbreakTotal = 0;
+                S.chochConfirmedTotal = 0;
+
+                ReNew(S.disps);
+                S.dispCount = 0; S.dispNextId = 1; S.dispTotal = 0;
+                S.zoneIdNext = 0; S.ifvgCount = 0; S.ifvgIdNext = 0;
+
+                for (int i = 0; i < 2; i++)
+                {
+                    S.campPnl[i] = 0.0; S.campAdds[i] = 0;
+                    S.campLastEntry[i] = Unix0;
+                }
+
+                S.detToday = 0; S.execToday = 0;
+                S.lastReject = ENUM_REJECT.REJ_NONE;
+                S.lastRejectTime = Unix0;
+                S.lastEventStr = ""; S.lastEventTime = Unix0;
+
+                Array.Clear(S.spreadRing, 0, S.spreadRing.Length);
+                S.spreadRingIdx = 0; S.spreadRingCount = 0;
+                S.spreadLastSampleMs = 0;
+                S.spreadPctile = 50.0;
+                S.spreadSortStamp = Unix0;
+
+                S.rsiH = MqlDefs.INVALID_HANDLE;
+                S.atrH4H = MqlDefs.INVALID_HANDLE;
+                S.vwapDay = 0.0; S.vwapDaySigma = 0.0; S.vwapDayValid = false;
+                S.vwapDayAnchor = Unix0;
+                S.vwapPV = 0.0; S.vwapVV = 0.0; S.vwapPV2 = 0.0;
+                S.vwapSess = 0.0; S.vwapSessSigma = 0.0; S.vwapSessValid = false;
+                S.vwapSessAnchor = Unix0;
+                S.vwapSessPV = 0.0; S.vwapSessVV = 0.0; S.vwapSessPV2 = 0.0;
+                S.atrPct = 50; S.atrPctValid = false;
+                S.bbwPct = 50; S.bbwNow = 0.0; S.bbwPctValid = false;
+                S.h4AtrPct = 50; S.h4AtrPctValid = false;
+                S.divBull = false; S.divBullTime = Unix0;
+                S.divBear = false; S.divBearTime = Unix0;
+                S.rsRatio = 1.0; S.rsValid = false;
+            }
+
+            private Symbol SafeGetSymbol(string name)
+            {
+                try { return Symbols.GetSymbol(name); }
+                catch { return null; }
+            }
+
+            private void ClearCandidate(SetupCandidate c)
+            {
+                c.arch = ENUM_ARCHETYPE.ARCH_NONE; c.dir = 0;
+                c.state = ENUM_CAND_STATE.CAND_ACTIVE;
+                c.created = Unix0; c.expires = Unix0;
+                c.trig = ENUM_TRIG.TRIG_MARKET; c.trig_level = 0.0;
+                c.entry_ref = 0.0; c.sl_struct = 0.0; c.invalidation = 0.0;
+                c.tp2_target = 0.0; c.rr = 0.0;
+                c.score = 0.0; c.tier = ENUM_TIER.TIER_NONE;
+                c.pre_adj_score = 0.0;
+                c.factors = new ConfluenceFactors();
+                c.note = "";
+                c.tele_logged = false; c.attempts = 0;
+                c.reject_code = ENUM_REJECT.REJ_NONE;
+                c.src_zone_id = 0; c.src_zone_high = 0.0; c.src_zone_low = 0.0;
+                c.chain_id = 0; c.chain_len = 0; c.env_mod = 1.0;
+                c.regime = ENUM_REGIME.REGIME_RANGING;
+                c.stage = ENUM_CAND_STAGE.STAGE_DETECTED;
+                c.sw_class = ENUM_SWEEP_CLASS.SWCLS_NONE;
+                c.pool_id = 0; c.sweep_id = 0; c.disp_id = 0; c.break_id = 0;
+                c.react_score = 0.0; c.zone_q = 0.0;
+                c.target_pool_id = 0;
+                c.route = 0;
+                c.aware_sizeX = 1.0;
+                c.lateFired = false;
+                c.latency = 0.0; c.ee_chase = 0.0;
+            }
+
+            private void CtxCreateHandles(SymCtx S)
+            {
+                if (!S.enabled) return;
+                int si = S.selfIdx;
+                int period = Math.Max(2, InpATRPeriod);
+                try
+                {
+                    _cSym[si] = SafeGetSymbol(S.sym);
+                    _cBarsM1[si] = MarketData.GetBars(TimeFrame.Minute, S.sym);
+                    _cBarsM15[si] = MarketData.GetBars(TimeFrame.Minute15, S.sym);
+                    if (_cBarsM1[si] == null || _cBarsM15[si] == null)
+                        throw new Exception("bars unavailable");
+                    _cAtrM1[si] = Indicators.AverageTrueRange(_cBarsM1[si], period, MovingAverageType.Simple);
+                    _cAtrM15[si] = Indicators.AverageTrueRange(_cBarsM15[si], period, MovingAverageType.Simple);
+                    if (_cAtrM1[si] == null || _cAtrM15[si] == null)
+                        throw new Exception("ATR null");
+                    S.atrH = 1; S.atr15H = 1;
+                }
+                catch (Exception ex)
+                {
+                    S.enabled = false;
+                    S.status = "NO ATR";
+                    DiagLog(ElsConstants.DIAG_WARN, S.canon,
+                        "(" + S.sym + ") disabled - ATR handle failed, err=" + ex.Message);
+                    return;
+                }
+                try
+                {
+                    _cBarsH4[si] = MarketData.GetBars(TimeFrame.Hour4, S.sym);
+                    _cAtrH4[si] = _cBarsH4[si] != null
+                        ? Indicators.AverageTrueRange(_cBarsH4[si], period, MovingAverageType.Simple) : null;
+                    if (_cAtrH4[si] == null) throw new Exception("H4-ATR null");
+                    S.atrH4H = 1;
+                    S.rsiH = 1;   // RSI values computed manually (Wilder) in D3;
+                }
+                catch (Exception ex)
+                {
+                    DiagLog(ElsConstants.DIAG_WARN, S.canon,
+                        "(" + S.sym + ") RSI/H4-ATR handle failed - " +
+                        "divergence and H4 regime checks degraded to fail-safe, err=" + ex.Message);
+                }
+            }
+
+            // ================= UNIVERSE BUILD (MQL5:13637+) =================
+            private int ParseRiskOverrides(List<string> names, List<double> pcts)
+            {
+                names.Clear(); pcts.Clear();
+                string s = InpSymbolRiskOverrides;
+                if (MqlString.StringLen(s) == 0) return 0;
+                var parts = new List<string>();
+                MqlString.StringSplit(s, (ushort)';', parts);
+                foreach (string raw in parts)
+                {
+                    if (MqlString.StringLen(raw) == 0) continue;
+                    string t = MqlString.StringTrimLeft(MqlString.StringTrimRight(raw));
+                    var kv = new List<string>();
+                    if (MqlString.StringSplit(t, (ushort)'=', kv) != 2) continue;
+                    string key = MqlString.StringTrimRight(kv[0]);
+                    double p = MqlString.StringToDouble(kv[1]);
+                    if (p <= 0.0 || p > 5.0) continue;
+                    names.Add(key); pcts.Add(p);
+                }
+                return names.Count;
+            }
+
+            private void ParseSymbolList(string list, List<string> output)
+            {
+                output.Clear();
+                string s = list;
+                if (MqlString.StringLen(s) == 0) return;
+                MqlString.StringReplace(ref s, ";", ",");
+                var tmp = new List<string>();
+                MqlString.StringSplit(s, (ushort)',', tmp);
+                foreach (string raw in tmp)
+                {
+                    string t = MqlString.StringTrimLeft(MqlString.StringTrimRight(raw));
+                    if (MqlString.StringLen(t) > 0) output.Add(t);
+                }
+            }
+
+            private bool AddUniverseEntry(string canonical, double riskOverride)
+            {
+                if (g_symCount >= ElsConstants.MAX_SYMBOLS) return false;
+                for (int i = 0; i < g_symCount; i++)
+                    if (g_ctx[i].canon == canonical) return false;
+                string why;
+                string resolved = ResolveSymbol(canonical, out why);
+                if (AC_DedupeResolved(canonical, resolved, riskOverride) >= 0) return false;
+                ENUM_SYM_CLASS cls = SymClassOf(canonical);
+                InitSymCtx(g_ctx[g_symCount], canonical, resolved, cls, true, false, riskOverride);
+                g_ctx[g_symCount].selfIdx = g_symCount;
+                if (resolved == "")
+                    DiagLog(ElsConstants.DIAG_WARN, canonical, "DISABLED - " + why);
+                else
+                    CtxCreateHandles(g_ctx[g_symCount]);
+                g_symCount++;
+                return true;
+            }
+
+            private void BuildUniverse()
+            {
+                g_symCount = 0;
+                g_chartCtxIdx = -1;
+                var ovrNames = new List<string>();
+                var ovrPcts = new List<double>();
+                int nOvr = ParseRiskOverrides(ovrNames, ovrPcts);
+                var names = new List<string>();
+                var fx = new List<string>();
+                ParseSymbolList(InpFXPairsCoreV68, fx);
+                foreach (string x in fx)
+                    if (MqlString.StringLen(x) > 0 && names.Count < ElsConstants.MAX_SYMBOLS * 2) names.Add(x);
+                var idx = new List<string>();
+                ParseSymbolList(InpIdxCoreV65, idx);
+                foreach (string x in idx)
+                    if (MqlString.StringLen(x) > 0 && names.Count < ElsConstants.MAX_SYMBOLS * 2) names.Add(x);
+                var cust = new List<string>();
+                ParseSymbolList(InpCustomSymbolList, cust);
+                foreach (string x in cust)
+                    if (MqlString.StringLen(x) > 0 && names.Count < ElsConstants.MAX_SYMBOLS * 2) names.Add(x);
+                var syn = new List<string>();
+                ParseSymbolList(InpSynList, syn);
+                foreach (string x in syn)
+                    if (MqlString.StringLen(x) > 0 && names.Count < ElsConstants.MAX_SYMBOLS * 2) names.Add(x);
+                if (InpIncludeChartSymbol || !InpMultiSymbol)
+                {
+                    string cs = Symbol.Name;
+                    bool present = false;
+                    foreach (string x in names) if (x == cs) { present = true; break; }
+                    if (!present && names.Count < ElsConstants.MAX_SYMBOLS * 2) names.Add(cs);
+                    for (int i = names.Count - 1; i > 0; i--)
+                        if (names[i] == cs)
+                        {
+                            for (int j = i; j > 0; j--) names[j] = names[j - 1];
+                            names[0] = cs;
+                            break;
+                        }
+                }
+                for (int i = 0; i < names.Count && g_symCount < ElsConstants.MAX_SYMBOLS; i++)
+                {
+                    double rov = 0.0;
+                    for (int k = 0; k < nOvr; k++)
+                        if (ovrNames[k] == names[i]) { rov = ovrPcts[k]; break; }
+                    AddUniverseEntry(names[i], rov);
+                    if (g_chartCtxIdx < 0 && g_symCount > 0 && g_ctx[g_symCount - 1].sym == Symbol.Name)
+                        g_chartCtxIdx = g_symCount - 1;
+                }
+                AC_ApplyActiveCap();
+                if (!InpMultiSymbol)
+                    for (int i = 0; i < g_symCount; i++)
+                        if (i != g_chartCtxIdx) g_ctx[i].scanEnabled = false;
+            }
+
+            private int EnsureCtxForSymbol(string sym)
+            {
+                int i = FindCtxBySymbol(sym);
+                if (i >= 0) return i;
+                if (g_symCount >= ElsConstants.MAX_SYMBOLS) return -1;
+                ENUM_SYM_CLASS cls = SymClassOf(sym);
+                InitSymCtx(g_ctx[g_symCount], sym, sym, cls, false, true, 0.0);
+                g_ctx[g_symCount].selfIdx = g_symCount;
+                CtxCreateHandles(g_ctx[g_symCount]);
+                int idx2 = g_symCount;
+                g_symCount++;
+                _log.Print("ELS3 RECOVERY: managed-only context created for unlisted symbol " + sym);
+                return idx2;
+            }
+
+            private void PrintUniverseTable()
+            {
+                _log.Print("ELS3 UNIVERSE: broker='" + g_brokerName + "'  suffix='" + g_symSuffix +
+                    "'  prefix='" + g_symPrefix + "'");
+                string scanList = "", capList = "", disList = "", priList = "";
+                int nScan = 0, nCap = 0, nDis = 0;
+                for (int i = 0; i < g_symCount; i++)
+                {
+                    string row = MqlString.StringFormat("[%d]%s/%s/%.2f%%",
+                        i, g_ctx[i].canon, g_ctx[i].sym, EffectiveRiskPct(g_ctx[i]));
+                    if (!g_ctx[i].enabled)
+                    {
+                        if (nDis > 0) disList += " ";
+                        disList += row; nDis++;
+                        continue;
+                    }
+                    if (g_ctx[i].scanEnabled)
+                    {
+                        if (nScan > 0) scanList += " ";
+                        scanList += row; nScan++;
+                        continue;
+                    }
+                    if (nCap > 0) capList += " ";
+                    capList += row; nCap++;
+                }
+                for (int i = 0; i < g_symCount; i++)
+                {
+                    if (!g_ctx[i].enabled) continue;
+                    if (!AC_IsPriority(i)) continue;
+                    if (MqlString.StringLen(priList) > 0) priList += " ";
+                    priList += g_ctx[i].canon;
+                }
+                _log.Print("ELS3 UNIVERSE SCANNING (order = cap rank, " + nScan + "): " + scanList);
+                _log.Print("ELS3 UNIVERSE CAPPED (not scanned - raise InpMaxSymbolsScan or add to InpACPriorityList, " + nCap + "): " + capList);
+                _log.Print("ELS3 UNIVERSE DISABLED (unresolved at this broker, " + nDis + "): " + disList);
+                _log.Print("ELS3 UNIVERSE PRIORITY (chart/metals/list - ranked ahead of the cap): " + priList);
+                _log.Print("ELS3 UNIVERSE: " + nScan + " symbol(s) actively scanning across " +
+                    g_symCount + " contexts");
+            }
+
+            // ================= AC REGISTRY SUBMODULE (MQL5:8732+) =================
+            private int AC_FindCtxByResolved(string resolved)
+            {
+                if (MqlString.StringLen(resolved) == 0) return -1;
+                for (int i = 0; i < g_symCount; i++)
+                    if (g_ctx[i].sym == resolved) return i;
+                return -1;
+            }
+
+            private bool AC_NameInList(string name, string list)
+            {
+                if (MqlString.StringLen(list) == 0 || MqlString.StringLen(name) == 0) return false;
+                string u = MqlString.StringToUpper(name);
+                string l = list;
+                MqlString.StringReplace(ref l, ";", ",");
+                MqlString.StringReplace(ref l, " ", "");
+                var parts = new List<string>();
+                MqlString.StringSplit(l, (ushort)',', parts);
+                foreach (string raw in parts)
+                {
+                    string p = MqlString.StringToUpper(raw);
+                    if (MqlString.StringLen(p) == 0) continue;
+                    if (u == p) return true;
+                    if (MqlString.StringFind(u, p) == 0 && MqlString.StringLen(u) <= MqlString.StringLen(p) + 4) return true;
+                }
+                return false;
+            }
+
+            private bool AC_IsPriority(int i)
+            {
+                if (i < 0 || i >= g_symCount) return false;
+                if (i == g_chartCtxIdx) return true;
+                if (AC_NameInList(g_ctx[i].canon, InpACPriorityList)) return true;
+                if (AC_NameInList(g_ctx[i].sym, InpACPriorityList)) return true;
+                if (InpACPriorityMetals && g_ctx[i].cls == ENUM_SYM_CLASS.SYM_METAL) return true;
+                return false;
+            }
+
+            private int AC_DedupeResolved(string canonical, string resolved, double riskOverride)
+            {
+                if (!InpACEnable) return -1;
+                int idx = AC_FindCtxByResolved(resolved);
+                if (idx < 0) return -1;
+                if (riskOverride > 0.0 && g_ctx[idx].riskOverride <= 0.0)
+                    g_ctx[idx].riskOverride = riskOverride;
+                g_acAliasN++;
+                DiagLog(ElsConstants.DIAG_SYS, resolved, "REGISTRY alias '" + canonical +
+                    "' resolves to existing context [" + idx + "] '" + g_ctx[idx].canon +
+                    "' - no duplicate context created");
+                return idx;
+            }
+
+            private void AC_ApplyActiveCap()
+            {
+                int cap = Math.Max(1, InpMaxSymbolsScan);
+                if (!InpACEnable)
+                {
+                    int act = 0;
+                    for (int i = 0; i < g_symCount; i++)
+                    {
+                        if (!g_ctx[i].enabled || !g_ctx[i].scanEnabled) continue;
+                        act++;
+                        if (act > cap)
+                        {
+                            g_ctx[i].scanEnabled = false;
+                            g_ctx[i].status = "CAP";
+                        }
+                    }
+                    if (g_chartCtxIdx >= 0 && g_chartCtxIdx < g_symCount && g_ctx[g_chartCtxIdx].enabled)
+                    {
+                        g_ctx[g_chartCtxIdx].scanEnabled = true;
+                        if (g_ctx[g_chartCtxIdx].status == "CAP") g_ctx[g_chartCtxIdx].status = "OK";
+                    }
+                    return;
+                }
+                var order = new List<int>();
+                for (int pass = 0; pass < 2; pass++)
+                    for (int i = 0; i < g_symCount && order.Count < ElsConstants.MAX_SYMBOLS; i++)
+                    {
+                        if (!g_ctx[i].enabled || !g_ctx[i].scanEnabled) continue;
+                        bool pri = AC_IsPriority(i);
+                        if ((pass == 0) == pri) order.Add(i);
+                    }
+                for (int k = 0; k < order.Count; k++)
+                {
+                    int i = order[k];
+                    if (k >= cap)
+                    {
+                        g_ctx[i].scanEnabled = false;
+                        g_ctx[i].status = "CAP";
+                        DiagLog(ElsConstants.DIAG_SYS, g_ctx[i].sym,
+                            "REGISTRY active-symbol cap " + cap +
+                            " reached: scanning disabled (raise InpMaxSymbolsScan or list it in InpACPriorityList)");
+                    }
+                }
+                if (g_chartCtxIdx >= 0 && g_chartCtxIdx < g_symCount && g_ctx[g_chartCtxIdx].enabled)
+                {
+                    g_ctx[g_chartCtxIdx].scanEnabled = true;
+                    if (g_ctx[g_chartCtxIdx].status == "CAP") g_ctx[g_chartCtxIdx].status = "OK";
+                }
+                string rank = "";
+                for (int k = 0; k < order.Count && k < 12; k++)
+                {
+                    if (k > 0) rank += " ";
+                    rank += g_ctx[order[k]].canon;
+                }
+                DiagLog(ElsConstants.DIAG_SYS, "-", "REGISTRY cap rank (priority first, configured order behind): " + rank);
+            }
+
+            // ================= DATA FEED (MQL5:17181+) =================
+            private bool UpdateMarketData(SymCtx S)
+            {
+                S.newM1 = false;
+                S.newM15 = false;
+                int si = S.selfIdx;
+                Symbol cs = (si >= 0 && si < ElsConstants.MAX_SYMBOLS) ? _cSym[si] : null;
+                if (cs == null) cs = SafeGetSymbol(S.sym);
+                if (cs == null)
+                {
+                    S.dataOK = false;
+                    S.lastDiag = "no_tick";
+                    return false;
+                }
+                DateTime now = TimeCurrent();
+                double prevBid = S.tick.Bid;
+                double prevAsk = S.tick.Ask;
+                var tk = new MqlTick();
+                tk.Time = now;
+                tk.Bid = cs.Bid;
+                tk.Ask = cs.Ask;
+                tk.Last = 0;
+                tk.Volume = 0;
+                tk.TimeMsc = MqlTime.ToUnixMs(now);
+                tk.Flags = 0;
+                S.tick = tk;
+                if (S.tick.Bid <= 0.0 || S.tick.Ask <= 0.0)
+                {
+                    S.dataOK = false;
+                    S.lastDiag = "bad_tick";
+                    return false;
+                }
+                // SR-015: cTrader exposes no per-tick timestamp for satellite symbols;
+                // staleness = no QUOTE CHANGE within the window (fail-closed).
+                if (si >= 0 && si < ElsConstants.MAX_SYMBOLS)
+                {
+                    if (_lastQuoteT[si] == Unix0 || tk.Bid != prevBid || tk.Ask != prevAsk)
+                        _lastQuoteT[si] = now;
+                    S.staleSec = MqlTime.ToUnix(now) - MqlTime.ToUnix(_lastQuoteT[si]);
+                    if (S.staleSec < 0) S.staleSec = 0;
+                }
+                else
+                    S.staleSec = 0;
+
+                Bars b1 = (si >= 0 && si < ElsConstants.MAX_SYMBOLS) ? _cBarsM1[si] : null;
+                if (b1 != null && b1.Count > 0)
+                {
+                    DateTime t1 = b1.LastBar.OpenTime;
+                    if (t1 != S.lastM1Bar || S.m1.Count < 30)
+                    {
+                        if (!CopyBarsNewestFirst(b1, ElsConstants.M1_HISTORY, S.m1) || S.m1.Count < 30)
+                        {
+                            S.dataOK = false;
+                            S.lastDiag = "m1_copy";
+                            return false;
+                        }
+                        S.newM1 = true;
+                    }
+                }
+                else
+                {
+                    S.dataOK = false;
+                    S.lastDiag = "m1_copy";
+                    return false;
+                }
+
+                Bars b15 = (si >= 0 && si < ElsConstants.MAX_SYMBOLS) ? _cBarsM15[si] : null;
+                if (b15 != null && b15.Count > 0)
+                {
+                    DateTime t15 = b15.LastBar.OpenTime;
+                    if (t15 != S.lastM15Bar || S.m15.Count < 5)
+                    {
+                        if (!CopyBarsNewestFirst(b15, ElsConstants.M15_HISTORY, S.m15) || S.m15.Count < 5)
+                            S.lastDiag = "m15_copy";   // NON-FATAL: HTF goes soft-neutral
+                        else
+                            S.newM15 = true;
+                    }
+                }
+                else
+                    S.lastDiag = "m15_copy";
+
+                int atrPeriod = Math.Max(2, InpATRPeriod);
+                if (S.newM1 && S.atrH != MqlDefs.INVALID_HANDLE)
+                {
+                    double v = AtrWilder(S.m1, atrPeriod);
+                    if (v > 0.0)
+                    {
+                        S.atr = v;
+                        S.atrFresh = true;
+                    }
+                    else
+                        S.atrFresh = false;
+                }
+                if (S.newM15 && S.atr15H != MqlDefs.INVALID_HANDLE)
+                {
+                    double v15 = AtrWilder(S.m15, atrPeriod);
+                    if (v15 > 0.0) S.atr15 = v15;
+                }
+
+                S.dataOK = true;
+                return true;
+            }
+
+            // cTrader Bars are oldest-first; the engine reads newest-first ([0]=forming).
+            private bool CopyBarsNewestFirst(Bars bars, int want, List<MqlRates> dest)
+            {
+                dest.Clear();
+                if (bars == null || bars.Count == 0) return false;
+                int n = Math.Min(want, bars.Count);
+                for (int k = 0; k < n; k++)
+                {
+                    Bar b = bars[bars.Count - 1 - k];
+                    var r = new MqlRates();
+                    r.Time = b.OpenTime;
+                    r.Open = b.Open; r.High = b.High; r.Low = b.Low; r.Close = b.Close;
+                    r.TickVolume = b.TickVolume;
+                    r.Spread = 0;         // cTrader Bar exposes no per-bar spread
+                    r.RealVolume = 0;
+                    dest.Add(r);
+                }
+                return true;
+            }
+
+            private void BackfillHistory(SymCtx S)
+            {
+                S.warmupDone = true;
+                int n = S.m1.Count;
+                int maxBf = (int)Math.Min(ElsConstants.BACKFILL_BARS, n - 4);
+                if (maxBf < 2) return;
+                for (int i = maxBf; i >= 1; i--)
+                    ProcessClosedBar(S, i);
+                if (S.m1.Count >= 2)
+                    S.lastEngBar = S.m1[1].Time;
+                UpdateDynamicIndicators(S);
+                UpdateMTFContext(S);
+                DiagLog(ElsConstants.DIAG_SYS, S.sym, "warm-up backfill complete - " + maxBf +
+                    " M1 bars replayed, swings " + S.shCount + "H/" +
+                    S.slCount + "L, zones " + S.zoneCount +
+                    ", struct=" + StructDirToString(S.structState) +
+                    ", htf=" + BiasToString(S.htfBias));
+            }
+
+            private string BiasToString(ENUM_HTF_BIAS b)
+            {
+                if ((int)b > 0) return "BULL";
+                if ((int)b < 0) return "BEAR";
+                return "NEUTRAL";
+            }
+
+            private string StructDirToString(ENUM_STRUCT_DIR s)
+            {
+                if ((int)s > 0) return "BULL";
+                if ((int)s < 0) return "BEAR";
+                return "NEUTRAL";
+            }
+        }
+
+    // ---- Structs.Generated.cs ----
+        // MQL5:2129
+        public class SMC15_Pool
+        {
+            public int kind; // SMC15_POOL_KIND
+            public double price; // 0.0 = slot unused
+            public bool swept;
+            public DateTime sweepTime;
+
+            public SMC15_Pool()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:2137
+        public class SMC15_ZoneVerdict
+        {
+            public string symbol = "";
+            public int dir; // SMC15_DIR
+            public double high;
+            public double low;
+            public int tier; // SMC15_TIER
+            public double idmLevel; // 0.0 = none associated
+            public bool idmSwept;
+            public bool hasImbalance;
+            public int pdSide; // SMC15_PD of zone midpoint
+            public DateTime created;
+            public bool consumed; // expired (3 days)
+
+            public SMC15_ZoneVerdict()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:2152
+        public class SMC15_Gate
+        {
+            public bool allowed;
+            public int blockCode; // 0 = OK, else journal code
+            public string reason = "";
+            public double scoreAdjust;
+            public int tier;
+            public bool idmSwept;
+            public int pdSide; // P/D of the ENTRY price
+            public int htfBias;
+            public bool inKillZone;
+            public bool smtDivergence;
+            public double target; // nearest opposing liquidity pool (0 = none)
+            public double ifcTarget; // intermediate IFC magnet on path (0 = none)
+
+            public SMC15_Gate()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:2168
+        public class SMC15_Sym
+        {
+            public string symbol = "";
+            public DateTime lastTFBar;
+            public DateTime lastHTFBar;
+            public DateTime lastH1Bar;
+            public int dayStamp;
+            public double lastSwingHigh;
+            public DateTime lastSwingHighT;
+            public bool hasSwingHigh;
+            public double lastSwingLow;
+            public DateTime lastSwingLowT;
+            public bool hasSwingLow;
+            public int bosDir; // +1/-1/0
+            public double idmLevel;
+            public bool idmValid;
+            public int htfBias;
+            public int htfBosDir;
+            public double htfSwingHigh;
+            public DateTime htfSwingHighT;
+            public bool htfHasSwingHigh;
+            public double htfSwingLow;
+            public DateTime htfSwingLowT;
+            public bool htfHasSwingLow;
+            public double rangeHigh;
+            public double rangeLow;
+            public double rangeEQ;
+            public bool rangeValid;
+            public double asiaHigh;
+            public double asiaLow;
+            public bool asiaValid;
+            public double manipExtreme;
+            public bool manipValid;
+            public SMC15_Pool[] pools;
+            public double atrTF;
+            public double[] fvgLo;
+            public double[] fvgHi;
+            public int[] fvgDir; // +1 bullish support / -1 bearish resistance
+            public DateTime[] fvgT; // creation time (the closing TF bar)
+            public int fvgCount; // live zones (bounded, oldest evicted)
+
+            public SMC15_Sym()
+            {
+                pools = new SMC15_Pool[ElsConstants.SMC15_POOL_SLOTS];
+                for (int _i = 0; _i < pools.Length; _i++) pools[_i] = new SMC15_Pool();
+                fvgLo = new double[ElsConstants.SMC15_FVG_MAX];
+                fvgHi = new double[ElsConstants.SMC15_FVG_MAX];
+                fvgDir = new int[ElsConstants.SMC15_FVG_MAX];
+                fvgT = new DateTime[ElsConstants.SMC15_FVG_MAX];
+            }
+        }
+
+        // MQL5:3315
+        public class RegimeBox
+        {
+            public double invEff; // 0..1 inverse efficiency (1 = one-way tape, 0 = chop)
+            public double er20; // Kaufman efficiency ratio over 20 bars, 0..1
+            public double trendScoreM15; // 0..1 doctrine-TF trend score from the host engine
+            public int htfBias; // -1 / 0 / +1 : higher-timeframe order-flow bias
+            public double atr; // ATR used by the engine this bar
+            public double atrPct; // 0..100 ATR percentile inside the symbol's own history
+            public double rangeATR; // recent dealing range, x ATR
+            public double spreadATR; // live spread, x ATR (the most under-rated edge killer)
+            public double spreadPct; // 0..100 spread percentile of the session
+            public bool econStress; // cost > stress ceiling this bar
+            public ENUM_IFVG_FEED feed; // feed classification
+            public double wickBias; // mean upper/lower wick asymmetry over 30 bars
+            public int session; // 0 Asia, 1 London, 2 overlap, 3 NY
+            public bool inKZ; // inside a killzone window
+            public bool portBleed; // portfolio is bleeding: shrink everything
+            public double portHeat; // 0..1 how close the book is to a risk circuit-breaker
+            public DateTime stamp; // bar time this box was computed on
+
+            public RegimeBox()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4100
+        public class MarketEvent
+        {
+            public ENUM_EVENT_TYPE type; // what happened
+            public int dir; // +1 bullish implication, -1 bearish
+            public DateTime time; // open time of the closed bar that created it
+            public DateTime valid_until; // expiry timestamp
+            public double level; // reference price (sweep level, zone edge...)
+            public double strength; // normalized magnitude (body/ATR, wick/ATR...)
+            public double aux; // secondary price (sweep wick extreme, zone far edge)
+            public bool active; // still eligible for composition
+
+            public MarketEvent()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4112
+        public class SwingPoint
+        {
+            public DateTime time; // bar time of the swing bar
+            public double price; // swing extreme
+            public bool consumed; // liquidity already taken / level broken
+            public int touches; // number of approaches since formation (NEW-P fix)
+
+            public SwingPoint()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4120
+        public class ZoneObject
+        {
+            public ENUM_ZONE_TYPE ztype; // FVG or OB
+            public int dir; // +1 bullish zone (demand), -1 bearish (supply)
+            public DateTime created; // creation bar time
+            public DateTime expiry; // hard expiry timestamp
+            public double z_low; // zone lower bound
+            public double z_high; // zone upper bound
+            public ENUM_ZONE_STATE state; // FRESH / RETESTED / FILLED / EXPIRED
+            public DateTime retest_time; // first retest time
+            public bool retest_emitted; // retest event already journalled
+            public int id; // unique zone id (S.zoneIdNext)
+            public ulong origin_disp_id; // v4.20: displacement that created it (event graph)
+            public bool in_contact; // v4.20: retest-event segmentation flag
+            public int retest_count; // v4.20: completed retest EVENTS (the sequence)
+            public DateTime last_retest; // v4.20: most recent retest event START time
+            public DateTime last_contact; // v4.31 [audit-3a]: most recent bar IN contact (any bar, not just the event start - dwell-then-reject stays inside the retest window)
+            public int event_bars; // v4.31 [audit-3a]: bars inside the CURRENT retest event (per-event dwell)
+            public int touches; // contacting bars since creation
+            public double max_pen_pct; // deepest penetration of the span (0..1)
+            public int closes_inside; // closes that finished inside the zone
+            public ENUM_FVG_LIFECYCLE lifecycle;
+            public ENUM_FVG_PEN_CLASS pen_class;
+            public double quality_score; // cached at detection (0..1)
+            public double freshness_score; // 1.0 fresh, decays with touches/age
+            public double current_fill_ratio;
+            public double max_fill_ratio;
+            public int time_inside_secs;
+            public int fvg_kind; // 0 = continuation-kind, 1 = reversal-kind (counter-trend displacement after a raid)
+
+            public ZoneObject()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4168
+        public class IFVGRecord
+        {
+            public int id; // unique per symbol (S.ifvgIdNext)
+            public int parent_zone_id; // the filled FVG this inversion came from
+            public int dir; // FLIPPED trade direction (+1 bullish IFVG support)
+            public double z_low; // parent zone bounds (flipped significance)
+            public double z_high;
+            public DateTime t_inversion; // bar time of the far-edge close
+            public DateTime expiry; // record lifetime
+            public int state; // IFVG_ST_*
+            public double closeATR; // close-through distance beyond the far edge, x ATR
+            public double invATR; // inversion candle body, x ATR
+            public double impulse; // v4.50: impulsiveness of the disrespect move, 0..1
+            public double inv_low; // inversion candle extremes (structural stop base)
+            public double inv_high;
+            public double parentQ; // parent zone quality at invalidation (0..1)
+            public int parent_kind; // parent fvg_kind (0 continuation / 1 reversal)
+            public double retestPen; // current retest penetration, 0..1 of the span
+            public int retestBars; // bars inside the current retest event
+            public int holdBars; // retest bars closing beyond the near edge (holds)
+            public DateTime t_retest; // first bar of the current retest event
+            public double retestExtreme; // retest event swing extreme (stop base; 0 = none)
+            public double reactScore; // 0..100 reaction quality while retesting
+            public double conf; // cached route confidence at arming
+            public int route_done; // route of the candidate currently armed (0 = free)
+            public bool traded; // confirmed fill consumed this inversion
+            public ulong disp_id; // displacement event at the inversion close
+            public ulong sweep_id; // sweep track linked to the parent chain
+            public ulong pool_id; // liquidity pool linked to the parent chain
+            public double qInversion; // 0..1 quality of the close-through itself
+            public double qLocation; // 0..1 quality of WHERE it happened
+            public double qReaction; // 0..1 quality of the retest reaction
+            public double qComposite; // 0..1 blended reversal quality at the event
+            public int trap; // ENUM_IFVG_TRAP observed at the inversion bar
+            public double trapScore; // 0..1 confidence that it IS that trap
+            public int subtype; // ENUM_IFVG_SUBTYPE resolved by the router
+            public double rMax; // 0..3 realized MFE in R while this record lived
+            public double volZ; // volume (tick-volume) z-score at the inversion bar
+            public double preDriftATR; // net travel over the pre-move window, x ATR
+            public double gapATR; // parent gap height, x ATR
+            public double dispRatio; // displacement body / gap height
+            public DateTime tTrapBar; // last bar that printed a trap signature near this zone
+            public int trapCount; // trap signatures printed since the inversion
+            public int failedBreakouts; // liquidity grabs beyond the near edge that closed back inside
+            public int reclaimBars; // failed pokes / reclaims printed inside the record
+            public int affirmBars; // bars where the open position paid >= affirmation
+            public int stabilityBars; // closed bars survived since the inversion
+            public int barsLive; // closed bars since the host opened the position
+            public DateTime barsLiveStamp; // bar time last counted into barsLive (M1 gate)
+            public int flips; // RETEST -> ARMED re-touches of this record
+            public double sizeX; // composed size multiplier actually applied
+            public int exitMode; // ENUM_IFVG_EXITMODE locked at arming
+            public double entryRef; // planned entry when armed (flight recorder)
+            public double slRef; // planned stop when armed
+            public double tpRef; // planned first target when armed
+
+            public IFVGRecord()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4232
+        public class ConfluenceFactors
+        {
+            public double sweep;
+            public double displacement;
+            public double structure;
+            public double fvg;
+            public double ob;
+            public double htf;
+            public double session;
+            public double volume;
+            public double spread;
+            public double total;
+
+            public ConfluenceFactors()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4246
+        public class SetupCandidate
+        {
+            public ENUM_ARCHETYPE arch; // archetype
+            public int dir; // +1 buy, -1 sell
+            public ENUM_CAND_STATE state; // lifecycle state
+            public DateTime created; // detection time
+            public DateTime expires; // expiry time
+            public ENUM_TRIG trig; // trigger model
+            public double trig_level; // level awaited by TOUCH triggers
+            public double entry_ref; // reference entry (zone edge) at detection
+            public double sl_struct; // structural stop (pre-broker-floor)
+            public double invalidation; // price beyond which setup is dead
+            public double tp2_target; // primary target (liquidity/structure)
+            public double rr; // reward:risk to tp2 at entry_ref
+            public double score; // confluence score 0..100
+            public double pre_adj_score; // v4.31 [audit-P2H]: score BEFORE the contextual adjustment (the statistics key must match the entry record)
+            public ENUM_TIER tier; // quality tier
+            public ConfluenceFactors factors; // full factor breakdown
+            public string note = ""; // human-readable composition
+            public bool tele_logged; // DETECTED row already written
+            public int attempts; // preflight/execution attempts so far
+            public ENUM_REJECT reject_code; // last rejection reason (typed: v3.11 [W])
+            public int src_zone_id; // originating zone (0 = market pattern)
+            public double src_zone_high; // actual zone bounds for the doctrine layer
+            public double src_zone_low;
+            public int chain_id; // causal chain key (event bar time)
+            public int chain_len; // links in the causal chain (0..5)
+            public double env_mod; // environment modifier applied (x score)
+            public int regime; // regime at detection (ENUM_REGIME)
+            public int stage; // ENUM_CAND_STAGE (detection lifecycle)
+            public int sw_class; // ENUM_SWEEP_CLASS (sweep-linked setups)
+            public ulong pool_id; // chain root: registered liquidity pool (0 = none)
+            public ulong sweep_id; // sweep track edge (0 = none)
+            public ulong disp_id; // displacement event edge (0 = none)
+            public ulong break_id; // structure break edge (0 = none)
+            public double react_score; // shared reaction-engine score at detection (0..100)
+            public double zone_q; // source-pattern quality at detection (0..1)
+            public ulong target_pool_id; // v4.30 [P1-G]: ranked target pool edge (0 = structural target)
+            public int route; // v4.44 [AC-D]: entry route (AC_RT_*; 0 = legacy)
+            public double aware_sizeX; // v4.56 [AWARE]: detection-time size multiplier (IFVG soft gates / archetype context; 1.0 = untouched)
+            public bool lateFired; // v4.62 [L1]: EE LATE-FIRE marked this candidate (band-floor RR + chase-priced size; see ClearCandidate)
+            public double latency; // v4.88 [P2/P3]: EE touch->fire latency at accept, seconds (0 = PASS path / unset)
+            public double ee_chase; // v4.88 [P2]: EE chase at fire time, ATR units
+
+            public SetupCandidate()
+            {
+                factors = new ConfluenceFactors();
+            }
+        }
+
+        // MQL5:4293
+        public class PosTrack
+        {
+            public ulong ticket; // position ticket
+            public int dir; // +1 buy, -1 sell
+            public int symIdx; // owning symbol context index (v3)
+            public double entry; // actual fill price
+            public double sl_init; // initial stop
+            public double tp1; // partial target (1R)
+            public double tp2; // primary target
+            public double risk_money; // dollar risk at entry
+            public double banked_money; // v4.31 [audit-4]: realized $ banked by partial closes + entry costs (accumulated; final R uses the TOTAL)
+            public double lots; // volume
+            public ENUM_ARCHETYPE arch; // originating archetype
+            public ENUM_TIER tier; // originating tier
+            public bool tp1_done; // partial already taken
+            public bool is_addon; // campaign add-on flag
+            public DateTime entry_time; // fill time
+            public int sessQ; // session quality at entry (A5 learning)
+            public double tp1_price; // planned dynamic TP1 (0 = not yet planned)
+            public double mfe_R; // max favourable excursion, in R
+            public double mfe_price; // best price seen since entry
+            public bool be_activated; // BE stage-1 already executed (v4.65: capped noise-safe lock)
+            public bool be2_activated; // v4.65 [W1]: BE stage-2 (full legacy lock) already executed
+            public bool trail_active; // trail stage armed (MFE reached start)
+            public double trail_anchor; // ratcheted peak price used by the trail
+            public bool small_pos; // too small to split -> single runner
+            public bool runner_logged; // one-shot latch: runner-mode note journaled
+            public DateTime last_mgmt; // last management pass (reserved throttle)
+            public double[] meta_f; // features captured at fill time
+            public bool meta_valid; // true when captured from the executing candidate
+            public int ctx_regime; // regime at entry (rich statistics key, -1 unknown)
+            public int ctx_liq_class; // opposing liquidity class at entry (-1 unknown)
+            public int ctx_q_band; // quality band at entry (0..3, -1 unknown)
+            public int ctx_rr_band; // RR band at entry (0..3, -1 unknown)
+            public DateTime meta_label_time; // v4.20: MFE first crossed the label barrier (0 = never)
+            public double entry_atr; // ATR at fill (MFE/MAE in non-circular ATR units)
+            public double mae_dist; // max adverse excursion, price distance (ratcheted)
+            public int ctx_hour; // GMT hour at entry (temporal governor key, -1 unknown)
+            public int ctx_dow; // GMT day-of-week index at entry 0..4 = Mon..Fri (-1 unknown)
+            public double plan_gross_rr; // planned gross RR at execution (0 = unknown/recovered)
+            public double plan_net_rr; // planned net RR after estimated costs (0 = unknown)
+            public double plan_cost_R; // estimated round-turn execution cost in R
+            public double sl_struct_orig; // raw structural invalidation level (telemetry)
+            public bool sl_fallback; // true = envelope-capped fallback stop used (diagnosed)
+            public bool r_unknown; // true = risk basis reconstructed (file/history/ATR)
+            public double entry_score; // confluence score of the executing candidate (0 = unknown)
+            public double entry_zone_q; // source-pattern quality at detection (0 = unknown)
+            public bool v71_fp_done; // fast partial banked (one-shot latch)
+            public double v71_fp_price; // planned fast-partial price (0 = not yet planned)
+            public int v74_vtag; // v4.74 [V74-5]: volley slice tag (0=V0 scalp bullet, 1..5=runners, 9=add-on; 0 with fleet_n=1 = solo runner)
+            public int v74_fleet_n; // v4.74 [V74-5]: live fleet size at burst time (1 = solo)
+            public int v74_esc_stage; // v4.74 [V74-5]: escrow ladder rungs latched (0..4)
+            public bool v71_fp_banked; // v4.75 [V75-2]: a fast partial ACTUALLY BANKED (the v4.71 unsplittable latch must never arm the early BE - 20261031: min-lot runners got the 0.15R lock at MFE 0.55R with nothing banked)
+            public double v74_risk_w; // v4.75 [V75-4]: fleet risk weight = lots/lots0 (1.0 solo) - loss/day-R bookkeeping counts TRUE fleet dollars, never phantom slice streaks
+            public DateTime close_req_time; // v4.93 [X1]: in-flight close guard - time of the outstanding close request (0 = none). While set, every close/partial path skips this ticket; cleared at full-close processing or after InpCloseGuardTOUTV93 s
+            public bool close_guard_latched; // v4.93 [X1]: one-shot journal latch so a guarded skip logs ONCE per ticket, not per pass (log spam discipline)
+            public int ifvg_parent_zone; // v5.00 [IFVG-R3]: parent FVG id of the consumed inversion (supervisor + close-time subtype attribution)
+
+            public PosTrack()
+            {
+                meta_f = new double[ElsConstants.META_FEATURE_N];
+            }
+        }
+
+        // MQL5:4366
+        public class TradePlan
+        {
+            public bool valid; // plan built and viable
+            public double entry; // planned entry (live quote at plan time)
+            public double sl_plan; // FINAL planned stop (structural, floored, broker-checked)
+            public double tp_plan; // FINAL planned TP2
+            public double sl_struct; // raw structural invalidation level
+            public bool sl_fallback; // true = envelope-capped fallback stop (explicit + diagnosed)
+            public bool oversize; // true = structural stop wider than the ATR envelope
+            public double risk_dist; // |entry - sl_plan|
+            public double gross_rr; // |tp_plan - entry| / risk_dist
+            public double cost_R; // estimated round-turn execution cost in R
+            public double net_rr; // gross_rr - cost_R (net expected R at full target)
+            public double risk_money; // monetary risk budget consumed by this plan
+            public double lots; // cost-aware sized volume (OrderCalcProfit basis)
+
+            public TradePlan()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4383
+        public class ArchStat
+        {
+            public int trades;
+            public int wins;
+            public double sum_R; // sum of R multiples
+            public double thr_adj; // bounded threshold adjustment
+            public int last_adj_trades;
+            public double prev_exp; // expectancy before last adjustment (rollback)
+
+            public ArchStat()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4393
+        public class NewsEvent
+        {
+            public DateTime time; // event time
+            public int block_min; // custom blackout minutes (0 => use inputs)
+
+            public NewsEvent()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4399
+        public class StatsCounters
+        {
+            public int detected; // CANDIDATES_DETECTED
+            public int validated; // CANDIDATES_VALIDATED
+            public int executed; // SIGNALS_EXECUTED
+            public int expired; // expired untraded
+            public int invalidated; // invalidated untraded
+            public int blocked; // valid but permission-blocked
+            public int[] rejections;
+
+            public StatsCounters()
+            {
+                rejections = new int[ElsConstants.REJ_COUNT];
+            }
+        }
+
+        // MQL5:4416
+        public class SweepTrack
+        {
+            public int id; // unique per symbol (S.swNextId)
+            public ulong pool_id; // v4.20: registry pool this raid took (0 = none)
+            public int state; // ENUM_SWEEP_STATE
+            public int dir; // trade direction implied (+1 SSL raid, -1 BSL raid)
+            public double level; // swept liquidity level
+            public double wick; // pierce extreme
+            public double depthATR; // pierce depth / ATR at event time
+            public double sweepQ; // deterministic quality at creation (0..1)
+            public double liqClassW; // significance weight of the level (0..1)
+            public DateTime tSweep; // event bar time
+            public int closesBeyond; // closes beyond the level since the raid
+            public int consecBeyond; // consecutive closes beyond (follow-through)
+            public double maxBeyondATR; // furthest maintained distance beyond, x ATR
+            public DateTime tReclaim; // first reclaim bar time (0 = none)
+            public double reclaimATR; // reclaim distance beyond level, x ATR
+            public bool dispOpp; // opposite displacement event after raid
+            public bool microBOS; // opposing structure break after raid
+            public int lastCls; // last journalled classification (log dedup)
+
+            public SweepTrack()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4439
+        public class SweepClassOut
+        {
+            public int cls; // ENUM_SWEEP_CLASS
+            public double revP; // reversal probability score 0..100
+            public double accP; // breakout acceptance score 0..100
+
+            public SweepClassOut()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4449
+        public class CtxStatNode
+        {
+            public int arch; // ENUM_ARCHETYPE
+            public int regime; // ENUM_REGIME (5 values)
+            public int sessQ; // 0..3 session quality
+            public int dir; // +1 / -1
+            public int trades;
+            public int wins;
+            public double sumR;
+
+            public CtxStatNode()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4465
+        public class RichCtxStatNode
+        {
+            public int arch; // ENUM_ARCHETYPE
+            public int regime; // ENUM_REGIME
+            public int sessQ; // 0..3 session quality
+            public int dir; // +1 / -1
+            public int liqClass; // ENUM_LIQ_CLASS or -1 (unknown)
+            public int qBand; // 0..3 quality band or -1
+            public int rrBand; // 0..3 RR band or -1
+            public int symIdx; // owning context, -1 = pooled
+            public int trades;
+            public int wins;
+            public double sumR;
+            public DateTime last_used;
+
+            public RichCtxStatNode()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4484
+        public class LiquidityPool
+        {
+            public ulong pool_id;
+            public ENUM_LIQ_KIND kind;
+            public ENUM_LIQ_TIER tier;
+            public int dir; // +1 buy-side above price, -1 sell-side below
+            public double price;
+            public DateTime formed_time;
+            public int timeframe_sec; // origin TF, seconds
+            public int touches; // approaches / cluster sources at this level
+            public int attacks; // pierce attempts
+            public double cluster_size; // swing sources in cluster (>=1)
+            public double liquidity_score; // 0..100
+            public ENUM_LIQ_LIFECYCLE state;
+            public DateTime last_touch_time;
+            public DateTime last_attack_time;
+            public double sweep_depth_atr; // last raid depth, x ATR
+            public int closes_beyond; // v4.20: closes beyond the level since the raid
+            public DateTime raid_time; // v4.20: RAIDED transition time
+            public DateTime reclaim_time; // v4.20: RECLAIM_PENDING transition time
+            public int reclaim_bars; // v4.20: persistent reclaim closes
+            public bool external;
+            public int session_origin; // 0=none 1=Asia 2=London 3=NY
+            public bool active;
+
+            public LiquidityPool()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4511
+        public class TargetCandidate
+        {
+            public ulong pool_id;
+            public double price;
+            public double quality;
+            public double distance_atr;
+            public double reachability;
+            public int tier;
+            public bool valid;
+
+            public TargetCandidate()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4523
+        public class StructureBreak
+        {
+            public ulong break_id;
+            public int dir; // +1 bullish break, -1 bearish
+            public ENUM_STRUCT_LEVEL level;
+            public ENUM_BREAK_QUALITY quality;
+            public DateTime time;
+            public double level_broken;
+            public double break_distance_atr;
+            public double break_body_atr;
+            public ulong assoc_sweep_id;
+            public bool accepted;
+            public int closes_beyond;
+            public bool active;
+
+            public StructureBreak()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4540
+        public class DisplacementEvent
+        {
+            public ulong disp_id;
+            public int dir;
+            public DateTime time;
+            public double body_atr;
+            public double range_atr;
+            public double body_range_ratio;
+            public double close_location;
+            public double momentum_score; // 0..100 (DisplacementQualityAt grade)
+            public double structural_score; // 0..100 (causal consequence grade)
+            public double composite_score; // 0..100 (55% momentum + 45% structural)
+            public ulong assoc_sweep_id;
+            public bool active;
+
+            public DisplacementEvent()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:4560
+        public class MetaWeights
+        {
+            public double[] w;
+            public double bias;
+            public int samples_trained;
+            public DateTime trained_at;
+            public bool loaded;
+            public double cal_a; // v4.20: Platt calibration slope (>= 0.1)
+            public double cal_b; // v4.20: Platt calibration intercept
+            public int[] acc_hist; // v4.20: ONLINE (in-sample) tracking ring - diagnostics only
+            public int acc_idx;
+            public int acc_cnt;
+            public double[,] hold_f; // held-out outcome features
+            public int[] hold_lbl; // held-out barrier labels
+            public int hold_cnt; // outcomes currently held out (never trained on)
+            public int hold_idx; // ring write position
+            public int[] oos_hist; // TRUE out-of-sample accuracy ring (diagnostics)
+            public int oos_idx;
+            public int oos_cnt;
+            public int hold_evals; // completed holdout evaluations
+            public double[] oos_p; // calibrated OOS probability
+            public int[] oos_lbl; // OOS barrier label
+            public int[] oos_pred; // OOS predicted class (p >= 0.5)
+
+            public MetaWeights()
+            {
+                w = new double[ElsConstants.META_FEATURE_N];
+                acc_hist = new int[ElsConstants.META_ACC_RING];
+                hold_f = new double[ElsConstants.META_HOLDOUT_CAP, ElsConstants.META_FEATURE_N];
+                hold_lbl = new int[ElsConstants.META_HOLDOUT_CAP];
+                oos_hist = new int[ElsConstants.META_OOS_RING];
+                oos_p = new double[ElsConstants.META_OOS_RING];
+                oos_lbl = new int[ElsConstants.META_OOS_RING];
+                oos_pred = new int[ElsConstants.META_OOS_RING];
+            }
+        }
+
+        // MQL5:4600
+        public class SymCtx
+        {
+            public string canon = ""; // canonical requested name (e.g. "NAS100")
+            public string sym = ""; // resolved broker symbol name
+            public string corrGroup = ""; // correlation group id ("EUR", "INDEX", ...)
+            public ENUM_SYM_CLASS cls; // asset class
+            public bool isSyn; // v4.92: synthetic index (24/7 clock + side policy)
+            public ENUM_SYN_FAMILY synFam; // v4.92: synthetic family (VOL/BOOM/CRASH/STEP...)
+            public bool scanEnabled; // part of the scanned universe
+            public bool managedOnly; // exists solely to manage an unlisted position
+            public bool enabled; // resolved, tradeable, handles valid
+            public string status = ""; // grid status text when disabled ("N/A", "NO HIST")
+            public double riskOverride; // >0 => absolute risk % for this symbol
+            public int listOrder; // stable grid ordering
+            public double point;
+            public int digits;
+            public double tickSize;
+            public double contract;
+            public double volMin;
+            public double volMax;
+            public double volStep;
+            public long stopsLevel;
+            public long freezeLevel;
+            public List<MqlRates> m1; // M1 rates, series [0]=forming
+            public List<MqlRates> m15; // M15 rates, series
+            public MqlTick tick; // last tick snapshot
+            public int atrH; // M1 ATR handle
+            public int atr15H; // M15 ATR handle
+            public double atr; // M1 ATR (closed bar)
+            public double atr15; // M15 ATR
+            public bool atrFresh;
+            public DateTime lastM1Bar; // last processed M1 bar time
+            public DateTime lastM15Bar; // last processed M15 bar time
+            public bool newM1; // new closed M1 bar this pass
+            public bool newM15; // new M15 bar this pass
+            public bool warmupDone; // history backfill completed
+            public bool dataOK; // last data refresh succeeded
+            public long staleSec; // seconds since last tick
+            public string lastDiag = ""; // last data-layer diagnostic
+            public double spreadPts; // current spread, points
+            public double spreadBase; // EMA baseline, points
+            public int spreadTicks; // samples seen (warm-up counter)
+            public bool spreadSpike; // current spike state
+            public double[] volWindow;
+            public int volWinIdx;
+            public int volWinCount;
+            public double volAvg;
+            public double volRatio;
+            public ENUM_VOLUME_REGIME volRegime;
+            public SwingPoint[] sh; // swing highs
+            public int shCount;
+            public SwingPoint[] sl2; // swing lows
+            public int slCount;
+            public ENUM_STRUCT_DIR structState;
+            public double lastSHprice;
+            public DateTime lastSHtime;
+            public bool lastSHvalid;
+            public double lastSLprice;
+            public DateTime lastSLtime;
+            public bool lastSLvalid;
+            public int freshEvtDir; // +1/-1 latest BOS/CHoCH direction
+            public DateTime freshEvtTime; // its bar time
+            public bool freshIsChoch; // was it a CHoCH (vs BOS)
+            public ENUM_HTF_BIAS htfBias;
+            public double htfStrength;
+            public bool htfFresh;
+            public ZoneObject[] zones;
+            public int zoneCount;
+            public IFVGRecord[] ifvgs;
+            public int ifvgCount;
+            public int ifvgIdNext;
+            public MarketEvent[] events;
+            public int evHead;
+            public SetupCandidate[] cands;
+            public int candCount;
+            public DateTime[,] coolUntil; // per archetype x direction
+            public double[] campPnl; // realized+floating per direction (today)
+            public int[] campAdds; // add-ons today per direction
+            public DateTime[] campLastEntry; // last entry time per direction
+            public int detToday; // candidates detected today
+            public int execToday; // executed today
+            public ENUM_REJECT lastReject; // last preflight rejection code
+            public DateTime lastRejectTime;
+            public string lastEventStr = ""; // freshest journalled event (view)
+            public DateTime lastEventTime;
+            public DateTime lastEngBar; // newest CLOSED bar fed to engines (C3)
+            public int caughtUpBars; // bars replayed after a pass gap (C3)
+            public int skippedBars; // bars dropped by the catch-up cap (C3)
+            public int evictedEvents; // live events force-evicted from ring (C1)
+            public int evictedSwings; // live swings force-dropped (C2)
+            public double[] spreadRing; // rolling spread samples, points
+            public int spreadRingIdx; // ring write cursor
+            public int spreadRingCount; // samples buffered (<= ring size)
+            public uint spreadLastSampleMs; // v431 [audit-5]: ring samples are 1 Hz WALL-CLOCK gated (fast-scan 250 ms must not shorten ring history)
+            public double spreadPctile; // percentile rank of current spread, 0..100
+            public DateTime spreadSortStamp; // last re-rank time
+            public int rsiH; // M1 RSI(14) handle (divergence only)
+            public int atrH4H; // H4 ATR handle (regime percentile)
+            public double vwapDay; // daily VWAP
+            public double vwapDaySigma; // daily VWAP volume-weighted sigma
+            public bool vwapDayValid;
+            public DateTime vwapDayAnchor; // server-day key of the running sums
+            public double vwapPV; // running sums (day)
+            public double vwapVV; // running sums (day)
+            public double vwapPV2; // running sums (day)
+            public double vwapSess; // kill-zone-session VWAP
+            public double vwapSessSigma;
+            public bool vwapSessValid;
+            public DateTime vwapSessAnchor; // epoch of the current CORE session
+            public double vwapSessPV; // running sums (session)
+            public double vwapSessVV; // running sums (session)
+            public double vwapSessPV2; // running sums (session)
+            public int atrPct; // M1 ATR percentile rank
+            public bool atrPctValid;
+            public int bbwPct; // Bollinger Band Width percentile rank
+            public double bbwNow; // current BBW (4*sigma/SMA20)
+            public bool bbwPctValid;
+            public int h4AtrPct; // H4 ATR percentile rank
+            public bool h4AtrPctValid;
+            public bool divBull; // bullish divergence active (lows)
+            public DateTime divBullTime; // swing time that confirmed it
+            public bool divBear; // bearish divergence active (highs)
+            public DateTime divBearTime;
+            public double rsRatio; // 20-bar return ratio vs benchmark
+            public bool rsValid;
+            public int regime; // ENUM_REGIME, hysteresis-confirmed
+            public int regimeCand; // candidate regime (raw argmax)
+            public int regimeCandBars; // consecutive closed bars supporting candidate
+            public int regimeBars; // closed bars in the current regime
+            public bool regimePending; // candidate >= ConfStart bars: TRANSITION posture
+            public double regimeConf; // 0..100 confidence in the current regime
+            public int biasH4; // -1/0/+1 (own EMA model, throttled)
+            public int biasH1; // -1/0/+1
+            public int biasM5; // -1/0/+1 (M15 = htfBias, M1 = structState)
+            public bool biasH4Valid;
+            public bool biasH1Valid;
+            public bool biasM5Valid;
+            public DateTime mtfH4Stamp; // refresh throttles (adaptive frequency)
+            public DateTime mtfH1Stamp;
+            public DateTime mtfM5Stamp;
+            public double mtfAlign; // signed alignment -100..+100
+            public double mtfAlignAbs; // 0..100 alignment strength
+            public bool mtfConflict; // H4 and M1 structure disagree
+            public int selfIdx; // v4.30 [P2-H]: owning index in g_ctx (-1 unknown)
+            public double fastRange; // fast EWMA of bar range / ATR (~5 bars)
+            public double slowRange; // slow EWMA of bar range / ATR (~100 bars)
+            public double liqAboveBest; // nearest classified liquidity above price
+            public double liqBelowBest; // nearest classified liquidity below price
+            public int liqAboveClass; // ENUM_LIQ_CLASS of liqAboveBest
+            public int liqBelowClass; // ENUM_LIQ_CLASS of liqBelowBest
+            public double liqAboveQ; // 0..100 quality of liqAboveBest
+            public double liqBelowQ; // 0..100 quality of liqBelowBest
+            public SweepTrack[] swTrack;
+            public int swTrackCount;
+            public int swNextId;
+            public LiquidityPool[] liq;
+            public int liqCount;
+            public ulong liqNextId;
+            public int liqTotalCreated;
+            public int liqTotalExpired;
+            public double[] liqPoolPx; // last-seen doctrine pool prices (idempotency)
+            public DateTime liqLastRegBar; // registry rescan anchor
+            public int liqLastTgtId; // telemetry: last ranker selection
+            public double liqLastTgtQual; // telemetry: its quality score
+            public StructureBreak[] sbreak;
+            public int sbreakCount;
+            public ulong sbreakNextId;
+            public int sbreakTotal;
+            public int chochConfirmedTotal;
+            public DisplacementEvent[] disps;
+            public int dispCount;
+            public ulong dispNextId;
+            public int dispTotal;
+            public int zoneIdNext;
+
+            public SymCtx()
+            {
+                m1 = new List<MqlRates>();
+                m15 = new List<MqlRates>();
+                volWindow = new double[ElsConstants.VOL_WINDOW];
+                sh = new SwingPoint[ElsConstants.MAX_SWINGS];
+                for (int _i = 0; _i < sh.Length; _i++) sh[_i] = new SwingPoint();
+                sl2 = new SwingPoint[ElsConstants.MAX_SWINGS];
+                for (int _i = 0; _i < sl2.Length; _i++) sl2[_i] = new SwingPoint();
+                zones = new ZoneObject[ElsConstants.MAX_ZONES];
+                for (int _i = 0; _i < zones.Length; _i++) zones[_i] = new ZoneObject();
+                ifvgs = new IFVGRecord[ElsConstants.IFVG_MAX];
+                for (int _i = 0; _i < ifvgs.Length; _i++) ifvgs[_i] = new IFVGRecord();
+                events = new MarketEvent[ElsConstants.MAX_EVENTS];
+                for (int _i = 0; _i < events.Length; _i++) events[_i] = new MarketEvent();
+                cands = new SetupCandidate[ElsConstants.MAX_CANDIDATES];
+                for (int _i = 0; _i < cands.Length; _i++) cands[_i] = new SetupCandidate();
+                coolUntil = new DateTime[(int)ENUM_ARCHETYPE.ARCH_COUNT, 2];
+                campPnl = new double[2];
+                campAdds = new int[2];
+                campLastEntry = new DateTime[2];
+                spreadRing = new double[ElsConstants.SPREAD_RING_SIZE];
+                swTrack = new SweepTrack[ElsConstants.MAX_SWEEP_TRACK];
+                for (int _i = 0; _i < swTrack.Length; _i++) swTrack[_i] = new SweepTrack();
+                liq = new LiquidityPool[ElsConstants.LIQ_POOL_CAP];
+                for (int _i = 0; _i < liq.Length; _i++) liq[_i] = new LiquidityPool();
+                liqPoolPx = new double[ElsConstants.SMC15_POOL_SLOTS];
+                sbreak = new StructureBreak[ElsConstants.STRUCT_BREAK_CAP];
+                for (int _i = 0; _i < sbreak.Length; _i++) sbreak[_i] = new StructureBreak();
+                disps = new DisplacementEvent[ElsConstants.DISP_EVENT_CAP];
+                for (int _i = 0; _i < disps.Length; _i++) disps[_i] = new DisplacementEvent();
+            }
+        }
+
+        // MQL5:4945
+        public class PortfolioSnapshot
+        {
+            public int posCount; // tracked positions
+            public int[] openByDir; // buy / sell counts
+            public double openLots; // total lots
+            public double openRisk; // total open risk, money
+            public int symbolsWithPos; // symbols holding positions
+            public double riskInPlayPct; // open risk, % of base
+            public int[] symOpen; // open positions per symbol context
+            public int[,] symOpenDir; // per symbol x direction
+            public int[] grpOpen; // per correlation group
+            public int unitPos; // distinct signal units open
+            public int[] unitByDir; // units per direction
+            public int[] symUnits; // units per symbol context
+            public int[] grpUnits; // units per correlation group
+            public DateTime stamp; // build time
+
+            public PortfolioSnapshot()
+            {
+                openByDir = new int[2];
+                symOpen = new int[ElsConstants.MAX_SYMBOLS];
+                symOpenDir = new int[ElsConstants.MAX_SYMBOLS, 2];
+                grpOpen = new int[ElsConstants.CORR_GROUP_COUNT];
+                unitByDir = new int[2];
+                symUnits = new int[ElsConstants.MAX_SYMBOLS];
+                grpUnits = new int[ElsConstants.CORR_GROUP_COUNT];
+            }
+        }
+
+        // MQL5:4978
+        public class PendingFill
+        {
+            public string sym = "";
+            public int dir;
+            public ENUM_ARCHETYPE arch;
+            public ENUM_TIER tier;
+            public bool is_addon;
+            public double sl;
+            public double tp;
+            public double lots;
+            public DateTime sent;
+            public long seq; // v4.80 [V80-2]: ring sequence - slice-0 pushed FIRST consumes first
+            public double p_gross_rr;
+            public double p_net_rr;
+            public double p_cost_R;
+            public double p_sl_struct;
+            public bool p_sl_fb;
+            public int v74_vtag;
+            public int v74_fleet_n;
+            public double v74_risk_w; // v4.75 [V75-4]: fleet risk weight for the async fill (lots/lots0)
+
+            public PendingFill()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:5010
+        public class PosStateRec
+        {
+            public ulong ticket;
+            public int dir;
+            public double entry;
+            public double sl_init;
+            public double tp2;
+            public double risk_money;
+            public double lots;
+            public double banked_money;
+            public int arch;
+            public int tier;
+            public bool tp1_done;
+            public bool is_addon;
+            public long entry_time;
+            public int sessQ;
+            public double tp1_price;
+            public double mfe_R;
+            public double mfe_price;
+            public bool be_activated;
+            public bool be2_activated; // v4.65 [W1]
+            public bool trail_active;
+            public double trail_anchor;
+            public bool small_pos;
+            public double entry_atr;
+            public double mae_dist;
+            public int ctx_regime;
+            public int ctx_liq_class;
+            public int ctx_q_band;
+            public int ctx_rr_band;
+            public int ctx_hour;
+            public int ctx_dow;
+            public double plan_gross_rr;
+            public double plan_net_rr;
+            public double plan_cost_R;
+            public double sl_struct_orig;
+            public bool sl_fallback;
+            public bool meta_valid;
+            public bool v71_fp_done; // v4.71 [V71-1]: fast partial banked
+            public double v71_fp_price; // v4.71 [V71-1]: planned fast-partial price
+            public int v74_vtag; // v4.74 [V74-5]: volley slice tag
+            public int v74_fleet_n; // v4.74 [V74-5]: fleet size at burst
+            public int v74_esc_stage; // v4.74 [V74-5]: escrow ladder rungs latched
+            public bool v71_fp_banked; // v4.75 [V75-2]: fast partial actually banked
+            public double v74_risk_w; // v4.75 [V75-4]: fleet risk weight (lots/lots0)
+
+            public PosStateRec()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:6658
+        public class VPLevel
+        {
+            public double price; // level price (row centre)
+            public int kind; // 0 POC, 1 VAH, 2 VAL, 3 HVN, 4 LVN
+            public double vol; // row volume (evidence weight)
+
+            public VPLevel()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:6997
+        public class FPBar
+        {
+            public DateTime time;
+            public double open;
+            public double high;
+            public double low;
+            public double close;
+            public double vol;
+            public double delta;
+            public double cvd;
+            public double poc;
+            public int buyRun; // longest stacked imbalance runs
+            public int sellRun; // longest stacked imbalance runs
+            public double buyRunLow; // price bounds of those runs
+            public double sellRunHigh; // price bounds of those runs
+            public bool absL; // v4.91: absorption flags (bar-local)
+            public bool absS; // v4.91: absorption flags (bar-local)
+
+            public FPBar()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:8468
+        public class ACNode
+        {
+            public double n; // decayed sample count
+            public double t1; // decayed TP1 reaches
+            public double w; // decayed wins
+            public double sr; // decayed sum of realized R
+
+            public ACNode()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:8476
+        public class ACEst
+        {
+            public double p; // posterior TP1-reach probability
+            public double pLcb; // one-sigma lower bound
+            public double evr; // posterior expectancy (R)
+            public double evrUcb; // one-sigma upper bound
+            public double neff; // effective evidence at the specific level
+
+            public ACEst()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:8489
+        public class ACPosX
+        {
+            public bool used;
+            public ulong ticket;
+            public string sym = "";
+            public int dir;
+            public bool riskValid;
+            public int src;
+            public double slOrig;
+            public double tpOrig;
+            public double riskMoney;
+            public double lotsOrig;
+            public DateTime entryTime;
+            public int arch;
+            public int route;
+            public int regime;
+            public int sess;
+            public int tier;
+            public int slMode;
+            public double reqPrice;
+            public double fillPrice;
+            public double slipSpr; // adverse slippage, spread units
+            public double spreadSub;
+            public double spreadFill;
+            public double rrGross;
+            public double rrNet;
+            public double slDistATR;
+            public double slDistSpr;
+            public double chaseATR;
+            public double atrEntry;
+            public long subMs; // server time of the submitting tick
+            public long latFillMs; // submit -> fill, server ms
+            public double decMicros; // decision -> submit processing time
+            public double maeR;
+            public double mfeR;
+
+            public ACPosX()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:9601
+        public class ACEvidence
+        {
+            public double structural; // fresh break / range boundary / sweep / valid reversal context
+            public double displacement; // candle movement vs the symbol's own volatility
+            public double setupQ; // how meaningful and fresh the level / gap is
+            public double timing; // early continuation / retest / confirmed reaction maturity
+            public double extension; // distance already travelled vs ATR and target space
+            public double economics; // spread vs the symbol's own base, cost stress
+            public double learned; // route-conditioned edge evidence (0.5 = neutral)
+            public double total; // weighted 0..1
+
+            public ACEvidence()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:11456
+        public class FVGRShadowRec
+        {
+            public int symIdx; // owning context
+            public int dir; // +1 buy, -1 sell
+            public int route; // v4.57 [F]: entry route (FAST first-touch vs retest)
+            public double entry; // would-be entry (ask/bid at detection)
+            public double sl; // structural stop
+            public double tp; // primary target
+            public DateTime t; // open time
+            public int state; // 0 open, 1 resolved
+            public double R; // resolved R multiple
+
+            public FVGRShadowRec()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:11584
+        public class IFVGProfile
+        {
+            public ENUM_IFVG_CLASS cls;
+            public double sprCeilX; // x InpIFVGMaxSpreadATR : this class's own cost ceiling
+            public double sizeX; // x composed size
+            public double armZX; // x BE arm strictness
+            public double minQX; // x InpIFVGQFloor
+            public double slBufX; // x SL buffer (noise padding)
+            public double trapMult; // x trap thresholds: synthetics print phantom raids
+            public double expiryX; // x record lifetime: some tapes need longer to retest
+            public double tpR; // typical realistic R for this class (booking geometry)
+
+            public IFVGProfile()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:12025
+        public class IfvgMove
+        {
+            public double bodyR; // body / range 0..1
+            public double closeAt; // close progress toward the extreme
+            public double rangeATR;
+            public double bodyATR;
+            public double preDriftATR; // net travel over the pre window, x ATR
+            public double util; // use of the bar: how much of the range the close kept
+            public double volZ; // volume z-score (falls back to range z)
+            public double absorb; // 0..1 absorption index
+            public double needleFrac; // wick beyond the far edge, zone-span fractions
+            public double wickATR; // the offending wick, x ATR
+            public int driftBars; // bars the move took to complete (1 = single print)
+
+            public IfvgMove()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:13902
+        public class CEGFleet
+        {
+            public bool used;
+            public int cell;
+            public int dir;
+            public long t0;
+            public int n;
+            public int closed;
+            public double sumR;
+            public DateTime last;
+
+            public CEGFleet()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:13914
+        public class CEGShadow
+        {
+            public bool used;
+            public int si;
+            public int arch;
+            public int dir;
+            public long key;
+            public double entry;
+            public double sl;
+            public double tp;
+            public double risk;
+            public double winR;
+            public DateTime t0;
+
+            public CEGShadow()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:26854
+        public class Bev5Slot
+        {
+            public ulong ticket;
+            public double peakR;
+            public DateTime lastNewHigh;
+            public bool bankFlag;
+            public bool used;
+
+            public Bev5Slot()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31163
+        public class EETape
+        {
+            public long[] tms;
+            public double[] mid;
+            public int head;
+            public int count;
+
+            public EETape()
+            {
+                tms = new long[ElsConstants.EE_TAPE_CAP];
+                mid = new double[ElsConstants.EE_TAPE_CAP];
+            }
+        }
+
+        // MQL5:31171
+        public class EEWin
+        {
+            public bool ok;
+            public int n;
+            public double net; // signed net move over the window, ATR units
+            public double path; // path length, ATR units
+            public double eff; // |net| / path
+            public double upShare; // share of up moves, 0..1 (0.5 neutral)
+
+            public EEWin()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31181
+        public class EERead
+        {
+            public bool ok;
+            public double adv5; // adverse net move over 5 s  (>0 = against the trade), ATR units
+            public double adv20;
+            public double adv60;
+            public double eff5;
+            public double eff20;
+            public double up10; // share of moves in the TRADE direction over 10 s
+            public double energy; // projected forming-bar tick volume / running average
+            public double spreadRel; // spread / baseline
+            public bool knife; // adverse burst in progress
+
+            public EERead()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31195
+        public class EECache
+        {
+            public long ms;
+            public int cnt;
+            public int head;
+            public bool o5;
+            public bool o10;
+            public bool o20;
+            public bool o60;
+            public EEWin w5;
+            public EEWin w10;
+            public EEWin w20;
+            public EEWin w60;
+            public bool fresh;
+            public double energy;
+
+            public EECache()
+            {
+                w5 = new EEWin();
+                w10 = new EEWin();
+                w20 = new EEWin();
+                w60 = new EEWin();
+            }
+        }
+
+        // MQL5:31212
+        public class EECand
+        {
+            public DateTime created;
+            public int arch;
+            public int dir;
+            public int state;
+            public int path;
+            public int abortCode;
+            public int holdWhy; // 1 chase, 2 RR, 3 spread stress
+            public bool firedSeen;
+            public bool deferred;
+            public int rgConf;
+            public int ssConf;
+            public long tTouchMs;
+            public DateTime tTouchBar;
+            public DateTime tTouchSec;
+            public double pxTouch;
+            public double extPx;
+            public long tExtMs;
+            public double peakAdv20;
+            public DateTime lastBarEval;
+            public int barsProbed;
+            public int closesAgainst;
+            public double score;
+            public double penATR;
+            public double pendScore;
+            public long pendMs;
+            public long tConfMs;
+            public double confPx;
+            public long tVetoMs;
+            public long tLateLogMs; // v4.62 [L2]: last LATE-FIRE journal time (30s rate limit)
+            public int shadowIdx;
+            public double atrTouch;
+
+            public EECand()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31247
+        public class EEStat
+        {
+            public int probes;
+            public int fired;
+            public int firedBar;
+            public int firedFast;
+            public int firedPass;
+            public int vetoed;
+            public int abKnife;
+            public int abTimeout;
+            public int abAccept;
+            public int abLate;
+            public int abHold;
+            public int abInvalid;
+            public int abNews;
+            public int budgetDefers;
+            public int shFW; // shadows of FIRED candidates: win / loss / timeout
+            public int shFL;
+            public int shFT;
+            public int shVW; // shadows of VETOED candidates
+            public int shVL;
+            public int shVT;
+            public int closes;
+            public int deaths;
+            public int win1R;
+            public double sumR;
+            public double dC; // closes
+            public double dD; // instant deaths
+            public double dFW; // fired shadows win / loss
+            public double dFL;
+            public double dVW; // vetoed shadows win / loss
+            public double dVL;
+            public double sMF; // early-mark sums / counts (fired, vetoed)
+            public double nMF;
+            public double sMV;
+            public double nMV;
+            public double barN; // per-path close / death evidence
+            public double barD;
+            public double fastN;
+            public double fastD;
+            public double flowEnd; // probes that ended with an EE-attributable outcome
+            public double flowFired; // ... of which fired
+            public double strict; // controller output, -1 (loose) .. +1 (strict)
+
+            public EEStat()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31294
+        public class EEBucket
+        {
+            public double dC;
+            public double dD;
+
+            public EEBucket()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31300
+        public class EESnap
+        {
+            public bool used;
+            public int si;
+            public int dir;
+            public DateTime t;
+            public int path;
+            public int rg;
+            public int ss;
+            public double score;
+            public double latSec;
+
+            public EESnap()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31313
+        public class EEShadow
+        {
+            public bool active;
+            public int si;
+            public int slot;
+            public int arch;
+            public int dir;
+            public int decision; // 0 pending, 1 fired, 2 vetoed, 3 excluded
+            public int outcome; // 0 open, 1 win(+1R), 2 loss(-1R), 3 timeout
+            public bool markDone;
+            public bool markApplied;
+            public double mark; // bounded-R mark in [-1.5, +1.5]
+            public DateTime t0;
+            public DateTime tBar;
+            public double entry;
+            public double risk;
+            public double mfeR;
+            public double maeR;
+
+            public EEShadow()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31340
+        public class EEPStat
+        {
+            public double dC; // time-decayed closes (symbol level, pooled archetypes)
+            public double dD; // time-decayed instant deaths
+            public double dR; // time-decayed sum of realized R (mean-R pressure)
+            public double flowEnd; // EE-attributable probe outcomes (symbol level)
+            public double flowFired; // ... of which fired
+            public double strict; // overlay controller output, -1 (loose) .. +1 (strict)
+            public int closes; // lifetime totals (reporting only)
+            public int deaths;
+            public int win1R;
+            public double sumR;
+
+            public EEPStat()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:31962
+        public class EENews
+        {
+            public DateTime t;
+            public bool active;
+
+            public EENews()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:33197
+        public class TP1GovStat
+        {
+            public double att; // time-decayed attempts (closed positions with a planned TP1)
+            public double hit; // time-decayed reaches (partial filled OR price tagged the level)
+            public double mult; // controller output, multiplier on TP1 distance
+            public int attLife; // lifetime totals (reporting only)
+            public int hitLife;
+
+            public TP1GovStat()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:33436
+        public class TGNode
+        {
+            public double n; // decayed closes in this bucket
+            public double sumR; // decayed sum of R
+            public int nLife; // lifetime closes (reporting only)
+
+            public TGNode()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:33660
+        public class KSStat
+        {
+            public double n; // decayed closes
+            public double sumR; // decayed net R
+            public double nWin; // decayed winners
+            public int state; // KS_CLEAN / KS_KILLED / KS_PAROLE
+            public DateTime until; // cooldown deadline (KILLED)
+            public double probeN; // probe entries taken (PAROLE)
+            public double probeC; // probe closes recorded (PAROLE)
+            public double probeR; // probe net R (PAROLE)
+            public int kills; // lifetime kill verdicts (escalation driver)
+
+            public KSStat()
+            {
+                // no heap fields
+            }
+        }
+
+        // MQL5:34025
+        public class RRCNode
+        {
+            public double n; // decayed closes
+            public double sumR; // decayed sum of total R
+            public double sumWinR; // decayed winners' R
+            public double nWin; // decayed winners
+            public double sumMfeA; // worked trades: MFE in entry-ATR units
+            public double nMfe; // decayed worked trades (MFE evidence)
+            public double sumMaeA; // worked trades: MAE in entry-ATR units
+            public double nMae; // decayed worked trades (MAE evidence)
+            public double dthMin; // EMA of near-full-death duration, minutes
+            public double dthN; // decayed death observations
+            public int nLife; // lifetime counters (reporting only)
+            public int nWinLife;
+            public int nMfeLife;
+            public int nMaeLife;
+            public int dthNLife;
+
+            public RRCNode()
+            {
+                // no heap fields
+            }
+        }
+
 }

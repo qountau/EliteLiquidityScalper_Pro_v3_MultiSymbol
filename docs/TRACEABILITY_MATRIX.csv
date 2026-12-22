@@ -5,12 +5,12 @@ F-003,Lifecycle,OnTick:15701,Chart-symbol fast path + account refresh + panel,Ro
 F-004,Lifecycle,OnTimer:15767,Adaptive 1Hz/250ms portfolio+symbol passes + housekeeping,Robot/EliteLiquidityScalper.cs:OnTimer,Timer(250),Timer cadence parity,,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-005,Lifecycle,OnTradeTransaction:15923,Deal-dedup ring + partial/full close detect + ledger updates,Trading/TradeLedger.cs,Positions.Closed/History,Close-event parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-006,Lifecycle,OnChartEvent:30768,Dashboard/panel interaction handling,UI/Dashboard.cs,cTrader Chart UI,UI event test,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-010,Universe,InpFXPairsCoreV68/InpIdxCoreV65/InpCustomSymbolList,Symbol universe lists + broker-agnostic alias resolution,MarketData/Universe.cs,Symbols.GetSymbol,Universe resolution test,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-011,Universe,SymCtx:4600,Per-symbol isolated context lifecycle (no state contamination),MarketData/SymbolContext.cs,Per-symbol MarketData,Isolation test,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-012,Universe,Scan cap + priority list,Max-symbols scan cap + priority ranking,MarketData/Universe.cs,Custom,Cap/priority test,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-020,DataLayer,UpdateMarketData,M1/M15 rates + tick snapshot + new-bar flags + stale detect,MarketData/DataFeed.cs,GetBars/GetTicks,Bar/tick parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-021,DataLayer,BackfillHistory,Warmup history backfill + caught-up/skipped bars telemetry,MarketData/DataFeed.cs,History load,Backfill parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-022,DataLayer,ATR/RSI handles,Manual true-range ATR + iATR/iRSI per symbol M1/M15/H4,Indicators/AtrRsi.cs,Indicators.* ,Indicator parity,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-010,Universe,InpFXPairsCoreV68/InpIdxCoreV65/InpCustomSymbolList,Symbol universe lists + broker-agnostic alias resolution,MarketData/Universe.cs,Symbols.GetSymbol,Universe resolution test,Universe lists+resolver+cap fully ported (D2),IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-011,Universe,SymCtx:4600,Per-symbol isolated context lifecycle (no state contamination),MarketData/SymbolContext.cs,Per-symbol MarketData,Isolation test,SymCtx lifecycle Init/Ctx fully ported (D2),IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-012,Universe,Scan cap + priority list,Max-symbols scan cap + priority ranking,MarketData/Universe.cs,Custom,Cap/priority test,Scan cap + priority + dedupe fully ported (D2),IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-020,DataLayer,UpdateMarketData,M1/M15 rates + tick snapshot + new-bar flags + stale detect,MarketData/DataFeed.cs,GetBars/GetTicks,Bar/tick parity,Tick+bars+stale+ATR fully ported (D2),IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-021,DataLayer,BackfillHistory,Warmup history backfill + caught-up/skipped bars telemetry,MarketData/DataFeed.cs,History load,Backfill parity,Backfill fully ported; ProcessClosedBar seam -> D3 (D2),IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-022,DataLayer,ATR/RSI handles,Manual true-range ATR + iATR/iRSI per symbol M1/M15/H4,Indicators/AtrRsi.cs,Indicators.* ,Indicator parity,ATR done (manual Wilder); RSI values -> D3,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-030,SessionEngine,UpdateSessionInfo + KZ inputs,Session quality + kill zones + GMT auto-offset + masks,Engines/SessionEngine.cs,Server.Time + custom,Session parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-040,VolumeEngine,Volume inputs + volWindow,Closed-bar volume soft factor + RVOL + regimes,Engines/VolumeEngine.cs,TickVolume,Volume parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-050,SpreadEngine,UpdateSpreadState + ring,Points spread EMA + spike + percentile rank + vetoes,Engines/SpreadEngine.cs,Symbol.Spread,Spread parity,,NOT STARTED,NOT COMPILED,NOT TESTED
@@ -34,7 +34,7 @@ F-171,VolProfile,CVolProfile (6667+),Session POC/VAH/VAL/HVN/LVN + VA reversal a
 F-180,Synthetics,Syn engine (3760+),VIX/Boom/Crash/Step classification + side policy,MarketData/Synthetics.cs,Symbol detect,Synthetic parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-190,IFVG,IFVG engines (6465+),Inversion + Pro + Video + v5.00 adaptive models,Strategy/Ifvg/*.cs,Custom,IFVG parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-200,News,News filter (4074+),CSV + MQL calendar blackout windows,Engines/NewsFilter.cs,CSV-only (no cT calendar),News parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-210,Telemetry,Diag/telemetry/heartbeat,CSV telemetry + diag log + fingerprint + profile audit,Diagnostics/Telemetry.cs,File/Print,Telemetry parity,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-210,Telemetry,Diag/telemetry/heartbeat,CSV telemetry + diag log + fingerprint + profile audit,Diagnostics/Telemetry.cs,File/Print,Telemetry parity,DiagLog minimal (Print routing); ring/file -> D10,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-211,Persistence,PosState + EE/TP1/TG/KS/RRC saves,CSV state persistence + restart recovery,Diagnostics/Persistence.cs,File,Recovery test,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-220,ChartViz,Draw* (3530+),Zones/liq/events/cands/positions/SMC/IFVG/VP visuals,UI/ChartViz.cs,Chart.Draw*,Visual test,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-221,Dashboard,Panel* (3514+),Grid + universe table + readiness funnel + controls,UI/Dashboard.cs,cTrader UI,Dashboard test,,NOT STARTED,NOT COMPILED,NOT TESTED

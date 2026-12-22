@@ -82,3 +82,52 @@ Status: OPEN
 cBots reference System.Drawing by default in most versions; if the reference
 is missing, add it via the editor's References/Manage Assemblies.
 Status: OPEN
+
+### SR-011 — MQL5 struct (value) -> C# class (reference)
+All 56 MQL5 structs port as C# classes. Ported code preserves MQL5 copy
+semantics explicitly at each copy site (verified per function during porting);
+`&S` pass-by-ref maps to reference passing. ZeroMemory(x) maps to re-new.
+Status: OPEN (audited per module drop)
+
+### SR-012 — No cTrader TRADE_MODE flag
+SymTradeable = symbol resolves + M1 history exists. Weekend/halted symbols
+still resolve; the stale-quote gate (SR-015) + session gates cover halts.
+Status: OPEN
+
+### SR-013 — MT5 point vs cTrader TickSize
+S.point/S.tickSize both map to Symbol.TickSize; S.contract maps to
+Symbol.LotSize; volumes convert units->lots via LotSize. Verify on XAUUSD/
+US30/NAS100 at first backtest (F-130 parity).
+Status: OPEN
+
+### SR-014 — No stops/freeze level API
+S.stopsLevel/S.freezeLevel = 0. FinalizeStops relies on ATR/spread floors
+(D5); verify broker min-stop behavior on first live/demo test.
+Status: OPEN
+
+### SR-015 — No per-tick timestamp for satellite symbols
+tick.time = Server.Time at observation; staleSec = seconds since last QUOTE
+CHANGE (fail-closed). MT5 compares against last tick time incl. same-price
+ticks; in dead-flat markets cTrader may read stale earlier. Same safe
+direction; backtest-verify (F-020).
+Status: OPEN
+
+### SR-016 — Clock/GMT in backtest
+TimeCurrent/TimeTradeServer = Server.Time (correct live + backtest).
+GmtNow/GMT-offset auto-detect lands with D3 sessions; Robot TimeZone=UTC.
+Status: OPEN
+
+### SR-017 — Symbol enumeration
+BrokerSymbolNames uses foreach over Symbols + GetSymbol. If the user's
+cTrader version lacks enumeration, fuzzy/compact fallbacks degrade
+gracefully (exact+alias+suffix passes unaffected). Report at first build.
+Status: OPEN
+
+### SR-018 — RSI via manual Wilder (D3), not cTrader Rsi
+Avoids MovingAverageType/smoothing mismatches; S.rsiH = bars-available flag.
+Status: OPEN
+
+### SR-019 — ATR via manual Wilder (exact iATR parity by construction)
+Seeded SMA + forward Wilder smoothing on identical bars. Verify numerically
+in backtest (F-022).
+Status: OPEN
