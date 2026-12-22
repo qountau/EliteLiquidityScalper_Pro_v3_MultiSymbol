@@ -8,3 +8,4 @@ google_drive/
 # Local-only analysis scratch
 migration/
 tools/__pycache__/
+mql5_reference/

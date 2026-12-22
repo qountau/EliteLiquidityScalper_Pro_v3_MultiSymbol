@@ -4217,6 +4217,569 @@ namespace EliteLiquidityScalper
             partial void HousekeepingTick();
         }
 
+    // ---- Engines/Clock.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:TimeCurrent / TimeTradeServer live in MarketData.cs (D2) -
+            // this file adds only the clock built-ins D2 did not need.
+
+            // MQL5:TimeGMT (SR-028: == Server.Time, see header).
+            private DateTime TimeGMT()
+            {
+                return Server.Time;
+            }
+
+            // MQL5:GetTickCount.
+            private uint GetTickCount()
+            {
+                return (uint)Environment.TickCount;
+            }
+
+            // MQL5:5458.
+            private DateTime DayKeyOf(DateTime t)
+            {
+                return new DateTime(t.Ticks - (t.Ticks % TimeSpan.TicksPerDay), DateTimeKind.Utc);
+            }
+        }
+
+    // ---- Engines/D3Init.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:15524-15529 + decl defaults :4832-4835/:4971/:5365-5367/:5385.
+            // Per-symbol engine state (spread/vol/ring/vwap/events) is reset by
+            // InitSymCtx (D2, MQL5:InitSymCtx) - this covers the clock-scoped
+            // globals only. EventSetMillisecondTimer has no cTrader equivalent at
+            // this drop (the D11 scan scheduler owns cadence).
+            partial void ModuleInitD3()
+            {
+                // --- GMT offset resolution (single time base everywhere: NEW-G fix) ---
+                g_gmtAuto = (InpGMTOffsetHours <= -99);
+                if (!g_gmtAuto)
+                    g_gmtOffset = InpGMTOffsetHours * 3600;
+                else
+                    g_gmtOffset = (int)(TimeTradeServer() - TimeGMT()).TotalSeconds;
+
+                g_sessQuality = ENUM_SESSION_QUALITY.SESSION_CLOSED;
+                g_sessName = "CLOSED";
+                g_vwapSessEpoch = Unix0;
+                g_drawDirty = 0;
+                g_lastEventStr = "";
+                g_lastEventSym = "";
+                g_lastEventTime = Unix0;
+            }
+
+            // MQL5 OnDeinit owns no engine state (file/chart teardown lives in
+            // D10/D11) - the seam exists so the call chain stays complete.
+            partial void ModuleDeinitD3()
+            {
+            }
+        }
+
+    // ---- Engines/EventStore.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // ---- D3 globals (MQL5 g_*) ----
+            private int g_drawDirty = 0;                     // MQL5:5385 4-bit dirty mask (DRAW_*)
+            private string g_lastEventStr = "";              // MQL5:5365 freshest event across symbols
+            private string g_lastEventSym = "";              // MQL5:5366
+            private DateTime g_lastEventTime;                // MQL5:5367 init Unix0 in ModuleInitD3
+
+            // MQL5:17835.
+            private int AgeBars(DateTime t, DateTime now)
+            {
+                return (int)(((now.Ticks - t.Ticks)) / TimeSpan.TicksPerMinute);
+            }
+
+            // MQL5:17840.
+            private void JournalEvent(SymCtx S, ENUM_EVENT_TYPE t, int dir, DateTime bar_time,
+                int window_bars, double level, double strength, double aux)
+            {
+                MarketEvent e = new MarketEvent();
+                e.type = t;
+                e.dir = dir;
+                e.time = bar_time;
+                e.valid_until = bar_time.AddSeconds((double)window_bars * ElsConstants.SECONDS_PER_M1);
+                e.level = level;
+                e.strength = strength;
+                e.aux = aux;
+                e.active = true;
+
+                // C1 fix (v3.10): the ring used to overwrite the head slot
+                // unconditionally, so a busy symbol could evict still-active,
+                // unexpired events (OB validity spans up to InpOBExpiryBars = 90
+                // minutes). Now a dead slot (inactive or expired) is reused first,
+                // scanning in ring order; only when EVERY slot holds a live event
+                // is the one with the least remaining validity evicted - and every
+                // forced eviction is counted for the dashboard.
+                int victim = -1;
+                for (int k = 0; k < ElsConstants.MAX_EVENTS; k++)
+                {
+                    int idx = (S.evHead + k) % ElsConstants.MAX_EVENTS;
+                    if (!S.events[idx].active || S.events[idx].valid_until <= bar_time)
+                    { victim = idx; break; }
+                }
+                if (victim < 0)
+                {
+                    victim = 0;
+                    DateTime best = S.events[0].valid_until;
+                    for (int k = 1; k < ElsConstants.MAX_EVENTS; k++)
+                        if (S.events[k].valid_until < best)
+                        { best = S.events[k].valid_until; victim = k; }
+                    S.evictedEvents++;
+                    DiagLog(ElsConstants.DIAG_WARN, S.sym, "event ring full of live events - evicted " +
+                        EventToString(S.events[victim].type) + " (forced evictions: " +
+                        MqlString.IntegerToString(S.evictedEvents) + ")");
+                }
+                S.events[victim] = e;
+                g_drawDirty |= ElsConstants.DRAW_EVENTS;     // v3.14: viz flag (journal append)
+                if (victim == S.evHead)
+                    S.evHead = (S.evHead + 1) % ElsConstants.MAX_EVENTS;
+
+                // dashboard feed: freshest journalled event (view layer only)
+                S.lastEventStr = EventToString(t);
+                S.lastEventTime = bar_time;
+                g_lastEventStr = S.lastEventStr;
+                g_lastEventSym = S.sym;
+                g_lastEventTime = bar_time;
+            }
+
+            // MQL5:17895. MQL5 copies the event into &out; the C# port clones it
+            // so the caller can never mutate the ring through the reference.
+            private bool FindEvent(SymCtx S, ENUM_EVENT_TYPE t, int dir, DateTime now,
+                int max_age_bars, out MarketEvent outEv)
+            {
+                outEv = null;
+                bool found = false;
+                for (int i = 0; i < ElsConstants.MAX_EVENTS; i++)
+                {
+                    if (!S.events[i].active) continue;
+                    if (S.events[i].type != t || S.events[i].dir != dir) continue;
+                    if (now > S.events[i].valid_until)
+                    {
+                        S.events[i].active = false;          // lazy expiry
+                        continue;
+                    }
+                    if (max_age_bars >= 0 && AgeBars(S.events[i].time, now) > max_age_bars)
+                        continue;
+                    if (!found || S.events[i].time > outEv.time)
+                    {
+                        outEv = CloneEvent(S.events[i]);
+                        found = true;
+                    }
+                }
+                return found;
+            }
+
+            private MarketEvent CloneEvent(MarketEvent src)
+            {
+                MarketEvent c = new MarketEvent();
+                c.type = src.type; c.dir = src.dir;
+                c.time = src.time; c.valid_until = src.valid_until;
+                c.level = src.level; c.strength = src.strength; c.aux = src.aux;
+                c.active = src.active;
+                return c;
+            }
+
+            // MQL5:17917. Price-based event invalidation (sweep reclaim etc.) -
+            // runs every bar.
+            private void InvalidateEventsByPrice(SymCtx S, int i)
+            {
+                DateTime now = S.m1[i].Time;
+                for (int k = 0; k < ElsConstants.MAX_EVENTS; k++)
+                {
+                    if (!S.events[k].active) continue;
+                    if (now > S.events[k].valid_until) { S.events[k].active = false; continue; }
+                    if (S.events[k].type == ENUM_EVENT_TYPE.EV_SWEEP_BSL && S.m1[i].Close > S.events[k].level)
+                        S.events[k].active = false;          // raid level reclaimed
+                    if (S.events[k].type == ENUM_EVENT_TYPE.EV_SWEEP_SSL && S.m1[i].Close < S.events[k].level)
+                        S.events[k].active = false;
+                }
+            }
+
+            // MQL5:30901.
+            private string EventToString(ENUM_EVENT_TYPE t)
+            {
+                switch (t)
+                {
+                    case ENUM_EVENT_TYPE.EV_SWEEP_BSL: return "BSL SWEEP";
+                    case ENUM_EVENT_TYPE.EV_SWEEP_SSL: return "SSL SWEEP";
+                    case ENUM_EVENT_TYPE.EV_DISP_UP: return "DISP UP";
+                    case ENUM_EVENT_TYPE.EV_DISP_DN: return "DISP DOWN";
+                    case ENUM_EVENT_TYPE.EV_BOS_UP: return "BOS UP";
+                    case ENUM_EVENT_TYPE.EV_BOS_DN: return "BOS DOWN";
+                    case ENUM_EVENT_TYPE.EV_CHOCH_UP: return "CHoCH UP";
+                    case ENUM_EVENT_TYPE.EV_CHOCH_DN: return "CHoCH DOWN";
+                    case ENUM_EVENT_TYPE.EV_FVG_UP_CREATED: return "FVG+ MADE";
+                    case ENUM_EVENT_TYPE.EV_FVG_UP_RETEST: return "FVG+ RETEST";
+                    case ENUM_EVENT_TYPE.EV_FVG_DN_CREATED: return "FVG- MADE";
+                    case ENUM_EVENT_TYPE.EV_FVG_DN_RETEST: return "FVG- RETEST";
+                    case ENUM_EVENT_TYPE.EV_OB_UP_CREATED: return "OB+ MADE";
+                    case ENUM_EVENT_TYPE.EV_OB_UP_RETEST: return "OB+ RETEST";
+                    case ENUM_EVENT_TYPE.EV_OB_DN_CREATED: return "OB- MADE";
+                    case ENUM_EVENT_TYPE.EV_OB_DN_RETEST: return "OB- RETEST";
+                    case ENUM_EVENT_TYPE.EV_SESS_CORE_OPEN: return "KZ OPEN";
+                }
+                return "NONE";
+            }
+        }
+
+    // ---- Engines/SessionEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // ---- D3 globals (MQL5 g_*) ----
+            private ENUM_SESSION_QUALITY g_sessQuality = ENUM_SESSION_QUALITY.SESSION_CLOSED; // MQL5:4832
+            private string g_sessName = "CLOSED";            // MQL5:4833
+            private int g_gmtOffset = 0;                     // MQL5:4834 server - GMT seconds (live-derived)
+            private bool g_gmtAuto = true;                   // MQL5:4835
+            private DateTime g_vwapSessEpoch;                // MQL5:4971 init Unix0 in ModuleInitD3
+
+            // MQL5:17258.
+            private DateTime GmtNow()
+            {
+                if (g_gmtAuto) return TimeGMT();
+                return TimeTradeServer().AddSeconds(-(double)g_gmtOffset);
+            }
+
+            // MQL5:17269. A3 fix (v3.10): dedicated London/NY overlap window. The
+            // core kill-zone inputs (7-10 and 12-15 GMT by default) intentionally
+            // do NOT intersect, so without this explicit window a genuine overlap
+            // reward was unreachable - exactly the config trap the verification
+            // pass flagged under finding #9.
+            private bool SessOverlapActive()
+            {
+                MqlDateTimeParts dt = MqlTime.TimeToStruct(GmtNow());
+                return (dt.Hour >= InpOverlapStart && dt.Hour < InpOverlapEnd);
+            }
+
+            // MQL5:17283. SECTION 17: SESSION ENGINE (fixes #9, NEW-G; section 11).
+            // Clock-scoped: ONE quality model shared by every symbol (FX and
+            // index CFDs share the London/NY liquidity cycle). The CORE-open
+            // edge event is journalled into EVERY enabled context so the
+            // SESS_DISP archetype works per symbol (v3 change).
+            private void UpdateSessionInfo()
+            {
+                MqlDateTimeParts dt = MqlTime.TimeToStruct(GmtNow());
+                int h = dt.Hour;
+
+                bool closed = false;
+                if (InpWeekendGuard)
+                {
+                    if (dt.DayOfWeek == 6) closed = true;                       // Saturday
+                    else if (dt.DayOfWeek == 5 && h >= InpFridayCutoffGMT) closed = true; // Friday late
+                    else if (dt.DayOfWeek == 0 && h < 22) closed = true;        // Sunday early
+                }
+
+                // v4.92 [SYN-3]: synthetics trade 24/7 - the real-market weekend
+                // closed-state never applies while a synthetic context is enabled.
+                if (closed && SYN_AnyLive())
+                    closed = false;
+
+                ENUM_SESSION_QUALITY q = ENUM_SESSION_QUALITY.SESSION_LOW;
+                if (closed)
+                    q = ENUM_SESSION_QUALITY.SESSION_CLOSED;
+                else
+                {
+                    bool core = (h >= InpCoreLondonStart && h < InpCoreLondonEnd) ||
+                                (h >= InpCoreNYStart && h < InpCoreNYEnd);
+                    if (core) q = ENUM_SESSION_QUALITY.SESSION_CORE;
+                    else if (h >= InpCoreLondonStart && h < InpExtEndHour) q = ENUM_SESSION_QUALITY.SESSION_EXTENDED;
+                }
+
+                // Session-open EDGE event (audit #6 class fix: edge-triggered, fires
+                // exactly once per transition into a core session, journalled into
+                // every symbol's own event store).
+                if (q == ENUM_SESSION_QUALITY.SESSION_CORE && g_sessQuality != ENUM_SESSION_QUALITY.SESSION_CORE)
+                {
+                    // v3.16: kill-zone-session VWAP anchor - every symbol's session
+                    // VWAP resets at the London and NY kill-zone opens (2/day)
+                    g_vwapSessEpoch = TimeCurrent();
+                    for (int c = 0; c < g_symCount; c++)
+                        if (g_ctx[c].enabled)
+                            JournalEvent(g_ctx[c], ENUM_EVENT_TYPE.EV_SESS_CORE_OPEN, +1, TimeCurrent(), 30, 0.0, 1.0, 0.0);
+                }
+
+                if (q != g_sessQuality)
+                {
+                    g_sessQuality = q;
+                    DiagLog(ElsConstants.DIAG_SYS, "-", "session " + g_sessName + " -> " + SessionToString(q));
+                }
+                g_sessName = SessionToString(g_sessQuality);
+            }
+
+            // MQL5:30784.
+            private string SessionToString(ENUM_SESSION_QUALITY q)
+            {
+                switch (q)
+                {
+                    case ENUM_SESSION_QUALITY.SESSION_CLOSED: return "CLOSED";
+                    case ENUM_SESSION_QUALITY.SESSION_LOW: return "LOW";
+                    case ENUM_SESSION_QUALITY.SESSION_EXTENDED: return "EXTENDED";
+                    case ENUM_SESSION_QUALITY.SESSION_CORE: return "CORE";
+                }
+                return "?";
+            }
+
+            // MQL5:5776.
+            private bool SYN_AnyLive()
+            {
+                if (!InpSynEnable) return false;
+                for (int i = 0; i < g_symCount && i < ElsConstants.MAX_SYMBOLS; i++)
+                    if (g_ctx[i].enabled && g_ctx[i].isSyn) return true;
+                return false;
+            }
+        }
+
+    // ---- Engines/SpreadEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:17341. SECTION 18: SPREAD ENGINE (fixes K4; section 13) - per
+            // symbol. Everything is measured in the SYMBOL'S OWN POINTS
+            // ((ask-bid)/S.point). An index spread of 300 points and a EURUSD
+            // spread of 8 points are both "30 points" in their own scale, so
+            // every comparison (vs baseline, vs SL, vs cap) is scale-free.
+            private void UpdateSpreadState(SymCtx S)
+            {
+                if (S.point <= 0.0) return;
+                S.spreadPts = (S.tick.Ask - S.tick.Bid) / S.point;
+
+                if (S.spreadTicks < InpSpreadWarmupTicks)
+                {
+                    // warm-up: fast convergence toward the live spread level
+                    if (S.spreadBase <= 0.0) S.spreadBase = MqlMath.MathMax(S.spreadPts, 1.0);
+                    else S.spreadBase += (S.spreadPts - S.spreadBase) * 0.20;
+                    S.spreadTicks++;
+                }
+                else
+                    S.spreadBase += (S.spreadPts - S.spreadBase) * 0.01;   // slow EMA baseline
+
+                S.spreadSpike = (S.spreadBase > 0.0 &&
+                    S.spreadPts > S.spreadBase * MqlMath.MathMax(1.5, InpSpreadSpikeMult));
+
+                // v3.16 + v4.31 [audit-5]: percentile ring. Ring WRITES are gated to
+                // ~1 Hz WALL-CLOCK (GetTickCount) regardless of the caller's cadence:
+                // the v4.30 code wrote one sample per SymPass, so fast-scan mode
+                // (250 ms timer) and busy per-tick passes sampled the ring 4x+ faster
+                // than documented and silently shortened its effective history. The
+                // live spread measurement itself (spreadPts above) still refreshes
+                // every pass so entry-time spread checks are never stale.
+                uint ringNowMs = GetTickCount();
+                if (S.spreadLastSampleMs == 0 || ringNowMs - S.spreadLastSampleMs >= 900)
+                {
+                    S.spreadRing[S.spreadRingIdx] = S.spreadPts;
+                    S.spreadRingIdx = (S.spreadRingIdx + 1) % ElsConstants.SPREAD_RING_SIZE;
+                    if (S.spreadRingCount < ElsConstants.SPREAD_RING_SIZE) S.spreadRingCount++;
+                    S.spreadLastSampleMs = ringNowMs;
+                }
+                if ((TimeCurrent() - S.spreadSortStamp).TotalSeconds >= ElsConstants.SPREAD_SORT_SEC)
+                    RefreshSpreadPercentile(S);
+            }
+
+            // MQL5:17388. v3.16: percentile rank of the current spread against the
+            // symbol's own ring history (ties count half). 500 elements,
+            // insertion-free: sort a copy, binary-scan the rank. Neutral (50th)
+            // while the ring warms up.
+            private void RefreshSpreadPercentile(SymCtx S)
+            {
+                S.spreadSortStamp = TimeCurrent();
+                if (S.spreadRingCount < ElsConstants.SPREAD_RANK_MIN)
+                {
+                    S.spreadPctile = 50.0;
+                    return;
+                }
+                double[] tmp = new double[S.spreadRingCount];
+                for (int i = 0; i < S.spreadRingCount; i++) tmp[i] = S.spreadRing[i];
+                Array.Sort(tmp);
+
+                double cur = S.spreadPts;
+                int lo = 0, hi = S.spreadRingCount;
+                while (lo < hi)                         // first index with tmp[idx] >= cur
+                {
+                    int mid = (lo + hi) / 2;
+                    if (tmp[mid] < cur) lo = mid + 1; else hi = mid;
+                }
+                int below = lo;
+                int ties = 0;
+                while (lo + ties < S.spreadRingCount && MqlMath.MathAbs(tmp[lo + ties] - cur) < 1e-9) ties++;
+
+                double rank = below + 0.5 * ties;
+                S.spreadPctile = 100.0 * rank / (double)S.spreadRingCount;
+            }
+
+            // MQL5:17425. Hard spread block (v3.16 percentile + v4.51 always-on
+            // cost veto). The absolute cap and the 97th-percentile rank are genuine
+            // kill gates (broker stress); a spread in the 85th-97th percentile is
+            // only blocked OUTSIDE core hours. v4.51 [G9]: the %-of-SL cost test is
+            // no longer a warmup-only legacy guard - it ALWAYS runs, against the
+            // FLOORED sl distance preflight passes in. bt6 forensics: 33 entries
+            // died <2min at 0% WR (-18.43, 47% of the total loss) on 2.6-5.5 pip
+            // stops vs 1.3-2.2 spreads (33-45% of risk one way) because the warmed
+            // percentile yardstick let tight-SL geometries through. With the 5x
+            // spread floor ([D9]) the veto is mathematically redundant when the
+            // floor binds (spread/SL <= 20%) - it fires on plan->fill spikes and
+            // floor-off configurations, not on healthy setups.
+            private bool SpreadHardBlocked(SymCtx S, double sl_distance_price, ref string why)
+            {
+                if (S.spreadBase <= 0.0) return false;       // not warmed up yet
+
+                // kill gate 1: absolute cap (auto-scales per symbol: 4x baseline or 20 pts)
+                double cap_pts = (InpMaxSpreadAbsPts > 0)
+                    ? (double)InpMaxSpreadAbsPts
+                    : MqlMath.MathMax(S.spreadBase * 4.0, 20.0);
+                if (S.spreadPts > cap_pts)
+                {
+                    why = "spread " + MqlString.DoubleToString(S.spreadPts, 0) +
+                        " pts > cap " + MqlString.DoubleToString(cap_pts, 0) + " pts";
+                    return true;
+                }
+
+                if (S.spreadRingCount >= ElsConstants.SPREAD_RANK_MIN)
+                {
+                    int pct = (int)MqlMath.MathRound(S.spreadPctile);
+                    // kill gate 2: extreme percentile of the symbol's own history
+                    if (pct >= ElsConstants.SPREAD_PCT_HARD)
+                    {
+                        why = "spread " + MqlString.IntegerToString(pct) + "th pctile (broker stress)";
+                        return true;
+                    }
+                    // kill gate 3: elevated percentile outside the liquid hours
+                    if (pct >= ElsConstants.SPREAD_PCT_OFFHRS && g_sessQuality != ENUM_SESSION_QUALITY.SESSION_CORE)
+                    {
+                        why = "spread " + MqlString.IntegerToString(pct) + "th pctile (off-hours)";
+                        return true;
+                    }
+                    // normal for THIS symbol: v4.51 [G9] falls through to the
+                    // always-on cost gate below (no early pass).
+                }
+
+                // v4.51 [G9]: share-of-SL cost veto - ALWAYS active (was warmup-only).
+                // The preflight passes the FLOORED sl distance, so a healthy floor
+                // makes this a spike-catcher, not a funnel starver.
+                if (sl_distance_price > 0.0)
+                {
+                    double spread_price = S.spreadPts * S.point;
+                    double pct = spread_price / sl_distance_price * 100.0;
+                    if (pct > InpMaxSpreadPctOfSL)
+                    {
+                        why = "spread " + MqlString.DoubleToString(pct, 1) +
+                            "% of SL > " + MqlString.DoubleToString(InpMaxSpreadPctOfSL, 1) + "%";
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+
+    // ---- Engines/VolumeEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:17476. SECTION 19: VOLUME ENGINE (fixes K2 / NEW-K; section 12).
+            // Regime is derived from the LAST CLOSED BAR's actual tick volume
+            // against the rolling mean of prior closed bars, PER SYMBOL. No
+            // in-progress tick counters exist anywhere in this EA.
+            private void UpdateVolumeWindow(SymCtx S, int shift)
+            {
+                if (shift < 0 || shift >= S.m1.Count) return;
+                double v = (double)S.m1[shift].TickVolume;
+
+                S.volWindow[S.volWinIdx] = v;
+                S.volWinIdx = (S.volWinIdx + 1) % ElsConstants.VOL_WINDOW;
+                if (S.volWinCount < ElsConstants.VOL_WINDOW) S.volWinCount++;
+
+                double s = 0.0;
+                for (int i = 0; i < S.volWinCount; i++) s += S.volWindow[i];
+                S.volAvg = (S.volWinCount > 0) ? s / S.volWinCount : 0.0;
+                S.volRatio = (S.volAvg > 0.5) ? (v / S.volAvg) : 1.0;
+                S.volRegime = VolumeRegimeOf(S.volRatio);
+            }
+
+            // MQL5:17492.
+            private ENUM_VOLUME_REGIME VolumeRegimeOf(double r)
+            {
+                if (r > InpVolExtremeRatio) return ENUM_VOLUME_REGIME.VOL_EXTREME;
+                if (r >= InpVolElevatedRatio) return ENUM_VOLUME_REGIME.VOL_ELEVATED;
+                if (r < InpVolThinRatio) return ENUM_VOLUME_REGIME.VOL_THIN;
+                return ENUM_VOLUME_REGIME.VOL_NORMAL;
+            }
+
+            // MQL5:30796.
+            private string VolumeRegimeToString(ENUM_VOLUME_REGIME r)
+            {
+                switch (r)
+                {
+                    case ENUM_VOLUME_REGIME.VOL_THIN: return "THIN";
+                    case ENUM_VOLUME_REGIME.VOL_NORMAL: return "NORMAL";
+                    case ENUM_VOLUME_REGIME.VOL_ELEVATED: return "ELEVATED";
+                    case ENUM_VOLUME_REGIME.VOL_EXTREME: return "EXTREME";
+                }
+                return "?";
+            }
+
+            // MQL5:17577. VWAP accumulation on one closed bar. Typical price x tick
+            // volume; the daily anchor resets at the bar's server midnight, the
+            // session anchor at each kill-zone open (g_vwapSessEpoch). Sigma is the
+            // volume-weighted standard deviation around the VWAP itself.
+            private void UpdateVWAP(SymCtx S, int i)
+            {
+                int n = S.m1.Count;
+                if (i < 1 || i >= n) return;
+
+                double tp = (S.m1[i].High + S.m1[i].Low + S.m1[i].Close) / 3.0;
+                double v = (double)S.m1[i].TickVolume;
+                if (v <= 0.0) v = 1.0;
+                DateTime bt = S.m1[i].Time;
+
+                // daily anchor reset (server midnight of the closed bar)
+                DateTime dkey = DayKeyOf(bt);
+                if (dkey != S.vwapDayAnchor)
+                {
+                    S.vwapDayAnchor = dkey;
+                    S.vwapPV = 0.0; S.vwapVV = 0.0; S.vwapPV2 = 0.0;
+                }
+
+                // session anchor reset at each kill-zone open
+                if (g_vwapSessEpoch > Unix0)
+                {
+                    if (bt >= g_vwapSessEpoch && S.vwapSessAnchor != g_vwapSessEpoch)
+                    {
+                        S.vwapSessAnchor = g_vwapSessEpoch;
+                        S.vwapSessPV = 0.0; S.vwapSessVV = 0.0; S.vwapSessPV2 = 0.0;
+                    }
+                }
+                else if (S.vwapSessAnchor != Unix0)
+                {
+                    S.vwapSessAnchor = Unix0;            // no epoch observed yet: clear stale
+                    S.vwapSessPV = 0.0; S.vwapSessVV = 0.0; S.vwapSessPV2 = 0.0;
+                }
+
+                // daily sums (always)
+                S.vwapPV += tp * v;
+                S.vwapVV += v;
+                S.vwapPV2 += tp * tp * v;
+                if (S.vwapVV > 0.0)
+                {
+                    S.vwapDay = S.vwapPV / S.vwapVV;
+                    double var2 = S.vwapPV2 / S.vwapVV - S.vwapDay * S.vwapDay;
+                    S.vwapDaySigma = (var2 > 0.0) ? MqlMath.MathSqrt(var2) : 0.0;
+                    S.vwapDayValid = true;
+                }
+
+                // session sums (bars at/after the current kill-zone epoch only)
+                if (S.vwapSessAnchor > Unix0 && bt >= S.vwapSessAnchor)
+                {
+                    S.vwapSessPV += tp * v;
+                    S.vwapSessVV += v;
+                    S.vwapSessPV2 += tp * tp * v;
+                    if (S.vwapSessVV > 0.0)
+                    {
+                        S.vwapSess = S.vwapSessPV / S.vwapSessVV;
+                        double vs2 = S.vwapSessPV2 / S.vwapSessVV - S.vwapSess * S.vwapSess;
+                        S.vwapSessSigma = (vs2 > 0.0) ? MqlMath.MathSqrt(vs2) : 0.0;
+                        S.vwapSessValid = true;
+                    }
+                }
+            }
+        }
+
     // ---- MarketData.cs ----
         public static class MqlDefs
         {

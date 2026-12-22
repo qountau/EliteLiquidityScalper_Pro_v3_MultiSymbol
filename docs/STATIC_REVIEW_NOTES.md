@@ -221,3 +221,17 @@ detection now treats a bare EURUSD in the catalog as positive no-suffix
 evidence clearing a wrong broker-name default (cTrader Pepperstone has no
 ".m"); a suffixed EURUSD anywhere still wins, so MT5 behavior is unchanged.
 Status: FIXED (user-runtime verification pending)
+
+### SR-028 — clock built-ins have no cTrader equivalent; Server.Time + TickCount (D3a)
+MQL5 TimeCurrent/TimeTradeServer/TimeGMT/GetTickCount map to cTrader as: server
+reads -> Server.Time (one server clock; simulated bar time in backtests, so
+session/gating logic stays deterministic - DateTime.UtcNow/Now are forbidden in
+engine code); TimeGMT -> Server.Time (cTrader exposes no GMT clock; servers run
+UTC, so the MQL5 auto formula g_gmtOffset = server-GMT yields 0 by the same code
+path; manual InpGMTOffsetHours still honored via GmtNow); GetTickCount ->
+(uint)Environment.TickCount (interval-only 1 Hz ring gate, never absolute, so
+backtests are unaffected). MQL5 TimeCurrent/TimeTradeServer were already ported
+in MarketData.cs (D2) - Clock.cs adds only TimeGMT/GetTickCount/DayKeyOf; a
+duplicate-definition collision on the first D3a build pass confirmed the rule:
+new drops must grep for existing ports before adding MQL5 built-ins.
+Status: FIXED (user-compile verification pending)

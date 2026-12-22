@@ -11,10 +11,10 @@ F-012,Universe,Scan cap + priority list,Max-symbols scan cap + priority ranking,
 F-020,DataLayer,UpdateMarketData,M1/M15 rates + tick snapshot + new-bar flags + stale detect,MarketData/DataFeed.cs,GetBars/GetTicks,Bar/tick parity,Tick+bars+stale+ATR fully ported (D2),IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-021,DataLayer,BackfillHistory,Warmup history backfill + caught-up/skipped bars telemetry,MarketData/DataFeed.cs,History load,Backfill parity,Backfill fully ported; ProcessClosedBar seam -> D3 (D2),IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-022,DataLayer,ATR/RSI handles,Manual true-range ATR + iATR/iRSI per symbol M1/M15/H4,Indicators/AtrRsi.cs,Indicators.* ,Indicator parity,ATR done (manual Wilder); RSI values -> D3,IN PROGRESS,NOT COMPILED,NOT TESTED
-F-030,SessionEngine,UpdateSessionInfo + KZ inputs,Session quality + kill zones + GMT auto-offset + masks,Engines/SessionEngine.cs,Server.Time + custom,Session parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-040,VolumeEngine,Volume inputs + volWindow,Closed-bar volume soft factor + RVOL + regimes,Engines/VolumeEngine.cs,TickVolume,Volume parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-050,SpreadEngine,UpdateSpreadState + ring,Points spread EMA + spike + percentile rank + vetoes,Engines/SpreadEngine.cs,Symbol.Spread,Spread parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-060,StructureEngine,Swings/BOS/CHoCH,Swing points + BOS/CHoCH + fresh-event tracking,Engines/StructureEngine.cs,Custom,Structure parity,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-030,SessionEngine,UpdateSessionInfo + KZ inputs,Session quality + kill zones + GMT auto-offset + masks,Engines/SessionEngine.cs,Server.Time + custom,Session parity,Fully ported 1:1 (D3a) - scan wiring in D11,IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-040,VolumeEngine,Volume inputs + volWindow,Closed-bar volume soft factor + RVOL + regimes,Engines/VolumeEngine.cs,TickVolume,Volume parity,Fully ported 1:1 (D3a) - scan wiring in D11,IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-050,SpreadEngine,UpdateSpreadState + ring,Points spread EMA + spike + percentile rank + vetoes,Engines/SpreadEngine.cs,Symbol.Spread,Spread parity,Fully ported 1:1 (D3a) - scan wiring in D11,IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-060,StructureEngine,Swings/BOS/CHoCH,Swing points + BOS/CHoCH + fresh-event tracking,Engines/StructureEngine.cs,Custom,Structure parity,Event store only (D3a) - swings/BOS/CHoCH in D3b,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-061,LiquidityEngine,Pools/zones/target ranker,96 pools/symbol + decay + FVG/OB lifecycle + target ranker,Engines/LiquidityEngine.cs,Custom,Liquidity parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-070,Scoring,Confluence + chains + env mod,Score/tier/RR floor + relief bands + causal chains,Strategy/Scoring.cs,Custom,Score parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Strategy/Archetypes/*.cs,Custom,Detector parity x8,,NOT STARTED,NOT COMPILED,NOT TESTED
