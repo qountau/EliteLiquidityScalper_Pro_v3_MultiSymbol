@@ -332,3 +332,22 @@ evtT`) are already correct under the year-1 default. Separately, MQL5
 `unchecked((ulong)(...))` (AC_FailedBreakInvalidate event key) to pin the
 same wrap semantics regardless of compiler checked/unchecked settings.
 Status: FIXED (pattern; applied in ACDetectEngine.cs)
+
+### SR-037 — MQL5-printf strings port verbatim; struct-copy needs CopyRec (D4c)
+MqlString.StringFormat implements the MQL5 printf subset (%d %s %.2f, flags,
+width, precision) and passes {0}-style placeholders through LITERALLY. D4c
+ports every MQL5 format string verbatim (IFVG note/shadow/deinit lines stay
+diffable against MT5 logs). Pre-D4c code used {0} in 29 MqlString sites
+(D4a: CtxStats 3, D4State 3, DetectEngine 7, SMC15Engine 8, ScoreEngine 2;
+D4b: ACDetectEngine 6) — note/DiagLog text only, no logic impact. All 29
+converted to % specs in a D4c-branch follow-up commit (pre-stringified args
+-> %s, raw ints -> %d, literal % -> %%). Rule: never {N} with MqlString;
+never string.Format with % specs.
+Separately, MQL5 struct assignment copies by value but the C# twins are
+classes: registry shift/insert (IFVG_Add) needs an explicit field-by-field
+CopyRec, else slots alias and a reused scratch record corrupts the book.
+Partial-seam implementations carry NO access modifier (decl has none either).
+Dup-scan regexes must anchor on full method names: a greedy scan counted
+IFVG_UpdateRegime while missing IFVG_Update (substring swallow) — always
+re-verify flagged/cleared names with a targeted count.
+Status: FIXED (pattern; applied in IFVGEngine.cs)

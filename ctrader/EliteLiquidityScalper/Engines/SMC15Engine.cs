@@ -511,7 +511,7 @@ namespace EliteLiquidityScalper
                 if (ah > 0.0 && al > 0.0)
                 {
                     SMC15_states[si].asiaHigh = ah; SMC15_states[si].asiaLow = al; SMC15_states[si].asiaValid = true;
-                    SMC15_Log(ElsConstants.SMC15_C_ASIA_RANGE, sym, MqlString.StringFormat("Asian range {0} / {1}",
+                    SMC15_Log(ElsConstants.SMC15_C_ASIA_RANGE, sym, MqlString.StringFormat("Asian range %s / %s",
                         MqlString.DoubleToString(al, S.digits), MqlString.DoubleToString(ah, S.digits)));
                 }
                 if (newDay) SMC15_UpdateClusters(sym, si);
@@ -540,7 +540,7 @@ namespace EliteLiquidityScalper
                 {
                     SMC15_states[si].pools[k].swept = true;
                     SMC15_states[si].pools[k].sweepTime = DQTime(S.mDoc, 1);
-                    SMC15_Log(ElsConstants.SMC15_C_POOL_SWEPT, sym, MqlString.StringFormat("{0} swept @ {1}",
+                    SMC15_Log(ElsConstants.SMC15_C_POOL_SWEPT, sym, MqlString.StringFormat("%s swept @ %s",
                         SMC15_PoolTag(k), MqlString.DoubleToString(price, S.digits)));
                     if ((k == (int)SMC15_POOL_KIND.POOL_ASIA_L || k == (int)SMC15_POOL_KIND.POOL_ASIA_H) && SMC15_InLondonKZ())
                     { SMC15_states[si].manipExtreme = price; SMC15_states[si].manipValid = true; }
@@ -638,13 +638,13 @@ namespace EliteLiquidityScalper
                     if (SMC15_zones[z].dir == (int)SMC15_DIR.SMC15_LONG && bl <= SMC15_zones[z].idmLevel - slack)
                     {
                         SMC15_zones[z].idmSwept = true;
-                        SMC15_Log(ElsConstants.SMC15_C_IDM_SWEPT, sym, MqlString.StringFormat("IDM {0} swept -> OB validated",
+                        SMC15_Log(ElsConstants.SMC15_C_IDM_SWEPT, sym, MqlString.StringFormat("IDM %s swept -> OB validated",
                             MqlString.DoubleToString(SMC15_zones[z].idmLevel, S.digits)));
                     }
                     if (SMC15_zones[z].dir == (int)SMC15_DIR.SMC15_SHORT && bh >= SMC15_zones[z].idmLevel + slack)
                     {
                         SMC15_zones[z].idmSwept = true;
-                        SMC15_Log(ElsConstants.SMC15_C_IDM_SWEPT, sym, MqlString.StringFormat("IDM {0} swept -> OB validated",
+                        SMC15_Log(ElsConstants.SMC15_C_IDM_SWEPT, sym, MqlString.StringFormat("IDM %s swept -> OB validated",
                             MqlString.DoubleToString(SMC15_zones[z].idmLevel, S.digits)));
                     }
                 }
@@ -725,7 +725,7 @@ namespace EliteLiquidityScalper
             int n = SMC15_zones.Count;
             if (n < ElsConstants.SMC15_ZONE_CAP) SMC15_zones.Add(v);
             else { SMC15_zones[SMC15_zoneNext] = v; SMC15_zoneNext = (SMC15_zoneNext + 1) % ElsConstants.SMC15_ZONE_CAP; }
-            SMC15_Log(ElsConstants.SMC15_C_TIER, sym, MqlString.StringFormat("zone {0} [{1}-{2}] -> T{3}  idm={4}  imb={5}",
+            SMC15_Log(ElsConstants.SMC15_C_TIER, sym, MqlString.StringFormat("zone %s [%s-%s] -> T%s  idm=%s  imb=%s",
                 (dir == SMC15_DIR.SMC15_LONG ? "LONG" : "SHORT"),
                 MqlString.DoubleToString(zoneLow, (S != null) ? S.digits : 5),
                 MqlString.DoubleToString(zoneHigh, (S != null) ? S.digits : 5),
@@ -908,7 +908,7 @@ namespace EliteLiquidityScalper
             if (InpSMC15_UseTiers && tier == (int)SMC15_TIER.SMC15_TIER_3 && confl < InpSMC15_Tier3Confluences)
             {
                 g.scoreAdjust -= ElsConstants.DOCTRINE_PEN_T3;
-                g.reason = MqlString.StringFormat("T3 confluences {0}/{1} (soft)",
+                g.reason = MqlString.StringFormat("T3 confluences %s/%s (soft)",
                     MqlString.IntegerToString(confl), MqlString.IntegerToString(InpSMC15_Tier3Confluences));
             }
             if (InpSMC15_UsePD && SMC15_states[si].rangeValid && !pdAligned)
@@ -944,11 +944,11 @@ namespace EliteLiquidityScalper
             {
                 g.ifcTarget = SMC15_PathIFC(sym, dir, entry, g.target);
                 if (g.ifcTarget > 0.0)
-                    SMC15_Log(ElsConstants.SMC15_C_IFC_TARGET, sym, MqlString.StringFormat("IFC magnet {0} before target {1}",
+                    SMC15_Log(ElsConstants.SMC15_C_IFC_TARGET, sym, MqlString.StringFormat("IFC magnet %s before target %s",
                         MqlString.DoubleToString(g.ifcTarget, 5), MqlString.DoubleToString(g.target, 5)));
             }
             if (InpSMC15_Verbose)
-                SMC15_Log(ElsConstants.SMC15_C_TIER, sym, MqlString.StringFormat("gate OK T{0} score{1} pd={2} kz={3} bias={4} tgt={5}",
+                SMC15_Log(ElsConstants.SMC15_C_TIER, sym, MqlString.StringFormat("gate OK T%s score%s pd=%s kz=%s bias=%s tgt=%s",
                     MqlString.IntegerToString(tier),
                     (g.scoreAdjust >= 0.0 ? "+" : "") + MqlString.DoubleToString(g.scoreAdjust, 1),
                     (g.pdSide == (int)SMC15_PD.SMC15_PD_DISCOUNT ? "D" : (g.pdSide == (int)SMC15_PD.SMC15_PD_PREMIUM ? "P" : "EQ")),

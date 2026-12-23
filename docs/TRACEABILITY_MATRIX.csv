@@ -17,7 +17,7 @@ F-050,SpreadEngine,UpdateSpreadState + ring,Points spread EMA + spike + percenti
 F-060,StructureEngine,Swings/BOS/CHoCH,Swing points + BOS/CHoCH + fresh-event tracking,Engines/StructureEngine.cs,Custom,Structure parity,Fully ported 1:1 (D3b: 11 engines - structure/zones/liq/MTF/indicators/news/pass) - 0 static issues,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-061,LiquidityEngine,Pools/zones/target ranker,96 pools/symbol + decay + FVG/OB lifecycle + target ranker,Engines/LiquidityEngine.cs,Custom,Liquidity parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-070,Scoring,Confluence + chains + env mod,Score/tier/RR floor + relief bands + causal chains,Engines/ScoreEngine.cs+QualityEngine.cs+SweepIntelEngine.cs+CtxStatsEngine.cs,Custom,Score parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
-F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Engines/DetectEngine.cs + ACDetectEngine.cs (ACx3 rebuilt + 3 legacy + orchestrator; IFVG D4c VAREV D4d),Custom,Detector parity x8,,IN PROGRESS,NOT COMPILED,NOT TESTED
+F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Engines/DetectEngine.cs + ACDetectEngine.cs + IFVGEngine.cs (ACx4 rebuilt incl IFVG v5 + 3 legacy + orchestrator; VAREV D4d),Custom,Detector parity x8,,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-081,Archetypes,EvaluateCandidateTriggers,TOUCH/MARKET trigger eval + cooldowns + invalidation,Strategy/TriggerEval.cs,Custom,Trigger parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-090,SMC15,SMC15_* (2095+),SMC Doctrine v3.15 gate package,Engines/SMC15Engine.cs,Custom,Doctrine parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-100,EntryEngine,EE v1.10 (31062+),Tape probes + adaptive gates + shadow learning + flow gov,Strategy/EntryEngine.cs,Custom,EE parity,,NOT STARTED,NOT COMPILED,NOT TESTED
@@ -32,7 +32,7 @@ F-160,MetaLabel,Meta pipeline (5352+),Walk-forward weights + barrier labels + me
 F-170,Footprint,CFPEngine (7035+),M1 tick-bucket + sub-clock sensor (sensor-only),Sensors/Footprint.cs,Ticks,Sensor parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-171,VolProfile,CVolProfile (6667+),Session POC/VAH/VAL/HVN/LVN + VA reversal archetype,Sensors/VolumeProfile.cs,TickVolume,VP parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-180,Synthetics,Syn engine (3760+),VIX/Boom/Crash/Step classification + side policy,MarketData/Synthetics.cs,Symbol detect,Synthetic parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-190,IFVG,IFVG engines (6465+),Inversion + Pro + Video + v5.00 adaptive models,Strategy/Ifvg/*.cs,Custom,IFVG parity,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-190,IFVG,IFVG v5.00 adaptive inversion engine (11511+),v5 engine supersedes v4.47-4.97 chain per MQL5 header; profiles/regime/anatomy/quality/traps/registry/lifecycle/score/detect/supervise/learn/report,Engines/IFVGEngine.cs,Custom,IFVG parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-200,News,News filter (4074+),CSV + MQL calendar blackout windows,Engines/NewsFilter.cs,CSV-only (no cT calendar),News parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-210,Telemetry,Diag/telemetry/heartbeat,CSV telemetry + diag log + fingerprint + profile audit,Diagnostics/Telemetry.cs,File/Print,Telemetry parity,DiagLog minimal (Print routing); ring/file -> D10,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-211,Persistence,PosState + EE/TP1/TG/KS/RRC saves,CSV state persistence + restart recovery,Diagnostics/Persistence.cs,File,Recovery test,,NOT STARTED,NOT COMPILED,NOT TESTED

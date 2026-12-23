@@ -115,6 +115,7 @@ namespace EliteLiquidityScalper
 
             g_thresholdNow = MqlMath.Clamp(InpBaseScore, InpThresholdMin, InpThresholdMax);
             AC_ModuleInit();   // D4b: edge-book + breakout-subsystem state (+BrkInitReset)
+            IFVG_ModuleInit(); // D4c: v5 inversion-engine state (regime/learn/submap/book registry)
             V68ParseInit();
             if (!SMC15_Init())
             {
@@ -182,7 +183,7 @@ namespace EliteLiquidityScalper
             g_fvgrSh[slot].R = 0.0;
             if (InpVerboseLogs)
                 DiagLog(ElsConstants.DIAG_INFO, S.sym, MqlString.StringFormat(
-                    "FVG-R SHADOW open {0} @ {1} (live routing suspended pending proof)",
+                    "FVG-R SHADOW open %s @ %s (live routing suspended pending proof)",
                     (dir > 0 ? "BUY" : "SELL"), PriceToStr(S, g_fvgrSh[slot].entry)));
         }
 
@@ -228,7 +229,7 @@ namespace EliteLiquidityScalper
                     {
                         g_fvgrLive = true; g_fvgrLiveN = 0; g_fvgrLiveW = 0; g_fvgrLiveR = 0.0;
                         DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat(
-                            "FVG_RETEST shadow GRADUATED to live (n={0} wr={1}% avgR={2}) - trades at {3}x until WR>=55%",
+                            "FVG_RETEST shadow GRADUATED to live (n=%d wr=%s%% avgR=%s) - trades at %sx until WR>=55%",
                             g_fvgrShDone, MqlString.DoubleToString(wr, 0), MqlString.DoubleToString(avgR, 2),
                             MqlString.DoubleToString(InpFVGRGradSizeX, 2)));
                     }
@@ -299,7 +300,7 @@ namespace EliteLiquidityScalper
                 g_symRRFloorV68[si] = rrV;
                 g_symRRFloorN++;
                 DiagLog(ElsConstants.DIAG_SYS, g_ctx[si].sym, MqlString.StringFormat(
-                    "v4.68 symRRFloor override armed: admission floor {0} for this symbol (global {1})",
+                    "v4.68 symRRFloor override armed: admission floor %s for this symbol (global %s)",
                     MqlString.DoubleToString(rrV, 2), MqlString.DoubleToString(InpMinRRFloor, 2)));
             }
         }

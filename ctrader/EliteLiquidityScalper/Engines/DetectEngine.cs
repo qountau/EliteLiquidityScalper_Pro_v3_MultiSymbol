@@ -140,7 +140,7 @@ namespace EliteLiquidityScalper
 
             if (!SetCommonTargets(S, c, false)) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_RR); return false; }
             c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("sweep@{0} wick={1} disp={2}ATR q={3}{4}",
+            c.note = MqlString.StringFormat("sweep@%s wick=%s disp=%sATR q=%s%s",
                 PriceToStr(S, sw.level), PriceToStr(S, sw.aux), MqlString.DoubleToString(dp.strength, 1),
                 MqlString.DoubleToString(swQ, 2), has_zone ? (zt == ENUM_ZONE_TYPE.ZONE_FVG ? " +FVG" : " +OB") : "");
             return true;
@@ -234,7 +234,7 @@ namespace EliteLiquidityScalper
             // v3.18 [A4] + v4.20: quality- AND reaction-adaptive TTL.
             int ttlBars = (int)(InpRetestLifeBars * (0.7 + 0.4 * fvgQ + 0.2 * MqlMath.Clamp(reactS / 100.0, 0.0, 1.0)));
             c.expires = now.AddSeconds(ttlBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("FVG[{0},{1}] q={2} react={3} re#{4} age={5}bars",
+            c.note = MqlString.StringFormat("FVG[%s,%s] q=%s react=%s re#%s age=%sbars",
                 PriceToStr(S, z.z_low), PriceToStr(S, z.z_high),
                 MqlString.DoubleToString(fvgQ, 2), MqlString.DoubleToString(reactS, 0),
                 MqlString.IntegerToString(z.retest_count), MqlString.IntegerToString(AgeBars(z.created, now)));
@@ -338,7 +338,7 @@ namespace EliteLiquidityScalper
             // quality- and reaction-adaptive TTL (same formula as FVG).
             int ttlBars = (int)(InpRetestLifeBars * (0.7 + 0.4 * obQ + 0.2 * MqlMath.Clamp(reactS / 100.0, 0.0, 1.0)));
             c.expires = now.AddSeconds(ttlBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("OB[{0},{1}] q={2} react={3} re#{4} confirmed",
+            c.note = MqlString.StringFormat("OB[%s,%s] q=%s react=%s re#%s confirmed",
                 PriceToStr(S, z.z_low), PriceToStr(S, z.z_high),
                 MqlString.DoubleToString(obQ, 2), MqlString.DoubleToString(reactS, 0),
                 MqlString.IntegerToString(z.retest_count));
@@ -461,7 +461,7 @@ namespace EliteLiquidityScalper
 
             if (!SetCommonTargets(S, c, true)) return false;
             c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("BOS@{0} disp={1}ATR accept={2} closes={3}{4}",
+            c.note = MqlString.StringFormat("BOS@%s disp=%sATR accept=%s closes=%s%s",
                 PriceToStr(S, bos.level), MqlString.DoubleToString(dp.strength, 1),
                 MqlString.DoubleToString(accP, 0), MqlString.IntegerToString(brkCloses),
                 poolId > 0 ? " +pool" : "");
@@ -544,7 +544,7 @@ namespace EliteLiquidityScalper
 
             if (!SetCommonTargets(S, c, false)) return false;
             c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("CHoCH@{0}{1}", PriceToStr(S, ch.level), has_zone ? " +zone" : " market");
+            c.note = MqlString.StringFormat("CHoCH@%s%s", PriceToStr(S, ch.level), has_zone ? " +zone" : " market");
             return true;
         }
 
@@ -653,7 +653,7 @@ namespace EliteLiquidityScalper
 
             if (!SetCommonTargets(S, c, true)) return false;
             c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("sess-disp {0}ATR q={1}{2}{3}{4}",
+            c.note = MqlString.StringFormat("sess-disp %sATR q=%s%s%s%s",
                 MqlString.DoubleToString(dp.strength, 1), MqlString.DoubleToString(dispQ, 0),
                 manipulation ? "+MANIP" : "",
                 compression ? "+COMP" : "",
@@ -717,7 +717,7 @@ namespace EliteLiquidityScalper
                         case ENUM_ARCHETYPE.ARCH_BREAKOUT: ok = AC_DetectBreakout(S, dir, now, c); break;     // v4.44 [AC-D]
                         case ENUM_ARCHETYPE.ARCH_CHOCH_REV: ok = AC_DetectChoch(S, dir, now, c); break;       // v4.44 [AC-D]
                         case ENUM_ARCHETYPE.ARCH_SESS_DISP: ok = DetectSessionDisplacement(S, dir, now, c); break;
-                        case ENUM_ARCHETYPE.ARCH_IFVG: ok = false; break;        // D4c: AC_DetectIFVG (v5 engine)
+                        case ENUM_ARCHETYPE.ARCH_IFVG: ok = AC_DetectIFVG(S, dir, now, c); break;   // v5.00 [IFVG-R3]
                         case ENUM_ARCHETYPE.ARCH_VA_REV: ok = false; break;      // D4d: DetectVAReversal
                         default: ok = false; break;
                     }
@@ -739,7 +739,7 @@ namespace EliteLiquidityScalper
                     if (archCompat < 0.70)
                         DiagLog(ElsConstants.DIAG_INFO, S.sym, ArchetypeToString(arch) +
                             (dir > 0 ? " BUY" : " SELL") +
-                            MqlString.StringFormat(" regime-degraded compat={0} (score/threshold/size adjust)",
+                            MqlString.StringFormat(" regime-degraded compat=%s (score/threshold/size adjust)",
                                 MqlString.DoubleToString(archCompat, 2)));
 
                     ScoreCandidate(S, c);

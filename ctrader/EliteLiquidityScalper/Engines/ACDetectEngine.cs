@@ -736,7 +736,7 @@ namespace EliteLiquidityScalper
             if (route == ElsConstants.AC_RT_FAST) ttl = MqlMath.MathMax(3, InpCandLifeBars / 3);
             else if (provisional) ttl = MqlMath.MathMax(4, (InpCandLifeBars * 2) / 3);
             c.expires = now.AddSeconds(ttl * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("BOS@{0} disp={1}ATR accept={2} closes={3}{4} {5}{6} ev={7}",
+            c.note = MqlString.StringFormat("BOS@%s disp=%sATR accept=%s closes=%d%s %s%s ev=%s",
                 PriceToStr(S, bos.level), MqlString.DoubleToString(dp.strength, 1),
                 MqlString.DoubleToString(accP, 0), brkCloses,
                 poolId > 0 ? " +pool" : "", AC_RouteStr(route),
@@ -766,7 +766,7 @@ namespace EliteLiquidityScalper
                     TelemetryFinal(S, S.cands[k], "FAILED_BREAK", ENUM_REJECT.REJ_INVALIDATED);
                     g_brkFailInval++;
                 }
-                DiagLog(ElsConstants.DIAG_INFO, S.sym, MqlString.StringFormat("BREAKOUT {0} FAILED ({1}) - continuation candidates invalidated, reversal watch",
+                DiagLog(ElsConstants.DIAG_INFO, S.sym, MqlString.StringFormat("BREAKOUT %s FAILED (%s) - continuation candidates invalidated, reversal watch",
                     (dir > 0 ? "BUY" : "SELL"), why));
                 return;
             }
@@ -806,7 +806,7 @@ namespace EliteLiquidityScalper
             g_brkFailInval += nInv;
             g_brkFailSkip += nSkip;
             DiagLog(ElsConstants.DIAG_INFO, S.sym, MqlString.StringFormat(
-                "BREAKOUT {0} FAILED ({1}) - {2} event-scoped candidate(s) invalidated, {3} other-event left alive, reversal watch",
+                "BREAKOUT %s FAILED (%s) - %d event-scoped candidate(s) invalidated, %d other-event left alive, reversal watch",
                 (dir > 0 ? "BUY" : "SELL"), why, nInv, nSkip));
         }
 
@@ -1057,7 +1057,7 @@ namespace EliteLiquidityScalper
 
             if (!SetCommonTargets(S, c, false)) { AC_Near(si, arch, ElsConstants.AC_NR_RR); return false; }
             c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("CHoCH@{0}{1} {2} rv={3}", PriceToStr(S, ch.level),
+            c.note = MqlString.StringFormat("CHoCH@%s%s %s rv=%s", PriceToStr(S, ch.level),
                 has_zone ? " +zone" : " market", AC_RouteStr(c.route), MqlString.DoubleToString(rv, 2));
             return true;
         }
@@ -1128,7 +1128,7 @@ namespace EliteLiquidityScalper
                         {
                             int ttlFT = MqlMath.MathMax(6, (int)(InpFVGExpiryBars * 0.5));
                             c.expires = now.AddSeconds(ttlFT * ElsConstants.SECONDS_PER_M1);
-                            c.note = MqlString.StringFormat("FVG-FT[{0},{1}] q={2} first-touch FAST econ={3}",
+                            c.note = MqlString.StringFormat("FVG-FT[%s,%s] q=%s first-touch FAST econ=%s",
                                 PriceToStr(S, zf.z_low), PriceToStr(S, zf.z_high),
                                 MqlString.DoubleToString(qFT, 2), MqlString.DoubleToString(econ, 2));
                             return true;
@@ -1258,7 +1258,7 @@ namespace EliteLiquidityScalper
 
             int ttlBars = (int)(InpRetestLifeBars * (0.7 + 0.4 * fvgQ + 0.2 * MqlMath.Clamp(reactS / 100.0, 0.0, 1.0)));
             c.expires = now.AddSeconds(ttlBars * ElsConstants.SECONDS_PER_M1);
-            c.note = MqlString.StringFormat("FVG[{0},{1}] q={2} react={3} re#{4} age={5}bars {6}",
+            c.note = MqlString.StringFormat("FVG[%s,%s] q=%s react=%s re#%d age=%dbars %s",
                 PriceToStr(S, z.z_low), PriceToStr(S, z.z_high),
                 MqlString.DoubleToString(fvgQ, 2), MqlString.DoubleToString(reactS, 0),
                 z.retest_count, AgeBars(z.created, now), AC_RouteStr(c.route));

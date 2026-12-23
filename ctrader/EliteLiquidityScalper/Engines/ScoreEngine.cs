@@ -601,7 +601,7 @@ namespace EliteLiquidityScalper
                     g_v67DayCapResets++;
                 if (prevKey != 0 && wasCapped)
                     DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat(
-                        "v4.67 DAY CAP RESET: day {0} closed at {1}R (capped) - day {2} begins clean, new entries re-enabled (the v4.66 deadlock died here)",
+                        "v4.67 DAY CAP RESET: day %s closed at %sR (capped) - day %s begins clean, new entries re-enabled (the v4.66 deadlock died here)",
                         MqlString.IntegerToString(prevKey), MqlString.DoubleToString(prevR, 2), MqlString.IntegerToString(dkV67)));
             }
         }
@@ -658,7 +658,7 @@ namespace EliteLiquidityScalper
                             S.structState == (c.dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BULL : (int)ENUM_STRUCT_DIR.STRUCT_BEAR));
             bool evDisp = (c.factors.displacement >= 10.0);
             if (evTrend || evDisp) return true;
-            why = MqlString.StringFormat("opposing pool {0}(q={1}) {2} at {3}R < {4}R needed",
+            why = MqlString.StringFormat("opposing pool %s(q=%s) %s at %sR < %sR needed",
                 (oppKind >= 0 ? LiqKindTag((ENUM_LIQ_KIND)oppKind) : "liq"),
                 MqlString.DoubleToString(oppQ, 0), PriceToStr(S, opp),
                 MqlString.DoubleToString(roomR, 2), MqlString.DoubleToString(needR, 2));

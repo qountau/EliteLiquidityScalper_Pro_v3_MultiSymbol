@@ -241,17 +241,17 @@ namespace EliteLiquidityScalper
             if (ddPct >= InpMaxDailyLossPct * 0.5 || g_consecLosses >= MqlMath.MathMax(2, maxCl - 1))
             {
                 mode = (int)ENUM_OP_MODE.OPMODE_DEFENSIVE;
-                why = MqlString.StringFormat("dd {0}% / consec {1}", MqlString.DoubleToString(ddPct, 1), g_consecLosses);
+                why = MqlString.StringFormat("dd %s%% / consec %d", MqlString.DoubleToString(ddPct, 1), g_consecLosses);
             }
             else if (nR >= 20 && sumR >= ElsConstants.OPMODE_EXP_HOT && ddPct < InpMaxDailyLossPct * 0.25)
             {
                 mode = (int)ENUM_OP_MODE.OPMODE_AGGRESSIVE;
-                why = MqlString.StringFormat("recent +{0}R / {1} trades", MqlString.DoubleToString(sumR, 1), nR);
+                why = MqlString.StringFormat("recent +%sR / %d trades", MqlString.DoubleToString(sumR, 1), nR);
             }
             else if (nR >= 20 && sumR <= ElsConstants.OPMODE_EXP_COLD)
             {
                 mode = (int)ENUM_OP_MODE.OPMODE_DEFENSIVE;
-                why = MqlString.StringFormat("recent {0}R / {1} trades", MqlString.DoubleToString(sumR, 1), nR);
+                why = MqlString.StringFormat("recent %sR / %d trades", MqlString.DoubleToString(sumR, 1), nR);
             }
 
             if (!InpOpModeEnable)
