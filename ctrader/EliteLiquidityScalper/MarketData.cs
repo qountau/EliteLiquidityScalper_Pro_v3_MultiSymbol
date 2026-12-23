@@ -604,15 +604,19 @@ namespace EliteLiquidityScalper
 
             S.m1.Clear();
             S.m15.Clear();
+            S.m5.Clear(); S.h1.Clear(); S.h4.Clear(); S.d1.Clear();   // D3b (SR-030)
             S.tick = new MqlTick();
             S.atrH = MqlDefs.INVALID_HANDLE;
             S.atr15H = MqlDefs.INVALID_HANDLE;
             S.atr = 0.0; S.atr15 = 0.0;
             S.atrFresh = false;
             S.lastM1Bar = Unix0; S.lastM15Bar = Unix0; S.lastEngBar = Unix0;
+            S.lastM5Bar = Unix0; S.lastH1Bar = Unix0; S.lastH4Bar = Unix0; S.lastD1Bar = Unix0;   // D3b
             S.caughtUpBars = 0; S.skippedBars = 0;
             S.evictedEvents = 0; S.evictedSwings = 0;
             S.newM1 = false; S.newM15 = false;
+            S.newM5 = false; S.newH1 = false; S.newH4 = false; S.newD1 = false;   // D3b
+            S.rsiU = new double[0]; S.rsiD = new double[0]; S.rsiAnchor = DateTime.MinValue;   // D3b (SR-031)
             S.warmupDone = false; S.dataOK = false;
             S.staleSec = 0; S.lastDiag = "";
 
@@ -777,6 +781,21 @@ namespace EliteLiquidityScalper
                 DiagLog(ElsConstants.DIAG_WARN, S.canon,
                     "(" + S.sym + ") RSI/H4-ATR handle failed - " +
                     "divergence and H4 regime checks degraded to fail-safe, err=" + ex.Message);
+            }
+            D3bEnsureTfBars();   // D3b (SR-030): M5/H1/D1 leases for the MTF engines
+            try
+            {
+                _cBarsM5[si] = MarketData.GetBars(TimeFrame.Minute5, S.sym);
+                _cBarsH1[si] = MarketData.GetBars(TimeFrame.Hour, S.sym);
+                _cBarsD1[si] = MarketData.GetBars(TimeFrame.Daily, S.sym);
+                if (_cBarsM5[si] == null || _cBarsH1[si] == null || _cBarsD1[si] == null)
+                    throw new Exception("M5/H1/D1 bars unavailable");
+            }
+            catch (Exception ex)
+            {
+                DiagLog(ElsConstants.DIAG_WARN, S.canon,
+                    "(" + S.sym + ") M5/H1/D1 lease failed - " +
+                    "MTF bias degrades to fail-safe neutral, err=" + ex.Message);
             }
         }
 
@@ -1159,6 +1178,15 @@ namespace EliteLiquidityScalper
             }
             else
                 S.lastDiag = "m15_copy";
+
+            RefreshTfSeries(S, si, _cBarsM5, ElsConstants.M5_HISTORY, S.m5,   // D3b (SR-030)
+                ref S.lastM5Bar, ref S.newM5, "m5_copy", 12);
+            RefreshTfSeries(S, si, _cBarsH1, ElsConstants.H1_HISTORY, S.h1,
+                ref S.lastH1Bar, ref S.newH1, "h1_copy", 12);
+            RefreshTfSeries(S, si, _cBarsH4, ElsConstants.H4_HISTORY, S.h4,
+                ref S.lastH4Bar, ref S.newH4, "h4_copy", 12);
+            RefreshTfSeries(S, si, _cBarsD1, ElsConstants.D1_HISTORY, S.d1,
+                ref S.lastD1Bar, ref S.newD1, "d1_copy", 2);
 
             int atrPeriod = Math.Max(2, InpATRPeriod);
             if (S.newM1 && S.atrH != MqlDefs.INVALID_HANDLE)

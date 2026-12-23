@@ -235,3 +235,63 @@ in MarketData.cs (D2) - Clock.cs adds only TimeGMT/GetTickCount/DayKeyOf; a
 duplicate-definition collision on the first D3a build pass confirmed the rule:
 new drops must grep for existing ports before adding MQL5 built-ins.
 Status: FIXED (user-compile verification pending)
+
+### SR-029 — MQL5 built-in / language mappings for the D3b engines
+TIME_DATE/TIME_MINUTES/TIME_SECONDS mode flags for TimeToString live in
+BuiltinEnums.cs (MqlTimeFmt) with the other MQL5 built-in defines - engine
+files reference them, never redeclare. MqlMath.Clamp(a,lo,hi) does NOT
+reproduce MQL5's `lo>hi -> return v` no-op, so every D3b call site with
+potentially inverted bounds (zero/invalid denominators) takes an explicit
+MathMin/MathMax path with identical outcomes instead of relying on the
+guard. `base` is a reserved word in C# (MQL5's LiquidityRegistryRefresh
+accumulator is `bs`). MQL5 `S.lastEngBar > 0` (datetime-as-int "is set"
+test) ports as `S.lastEngBar > Unix0`. MQL5 struct value-copy stores
+(SwingPoint/ZoneObject/SweepTrack arrays) port as C# reference arrays;
+every shift/remove path was audited to preserve distinct-slot semantics
+(right-shift rotates references + fresh insert; left-remove leaves the
+stale duplicate beyond count, unreachable until overwritten), so no Clone
+is needed on those paths - except GetZone, whose MQL5 `ZoneObject &out`
+value-copy becomes an explicit CloneZone so callers can never mutate the
+zone store through the returned reference.
+Status: FIXED (user-compile verification pending)
+
+### SR-030 — higher-TF series are leased, not read on demand (D3b)
+MQL5 reads M5/H1/H4/D1 on demand (CopyClose/iHigh/iLow against the
+terminal). cTrader has no synchronous cross-TF read, so D3b extends the
+D2 lease pattern: _cBarsM5/_cBarsH1/_cBarsD1 join _cBarsH4 (the arrays
+live in RegimeMtfEngine.cs, lazily allocated by D3bEnsureTfBars),
+leased per resolved universe member in CtxCreateHandles inside a
+soft-fail block (MTF bias degrades to fail-safe neutral, never fatal),
+copied per pass into S.m5/S.h1/S.h4/S.d1 by the same CopyBarsNewestFirst
+helper ([0]=forming). Depths: M5=48/H1=64 (bias needs 34 closes from
+pos 1), H4=264 (200-cell percentile + 60 ATR headroom + guards),
+D1=16 (prior-day extremes + SMC15 doctrine). Standing rule SR-027
+still holds: leases are created only for resolved universe members.
+Status: FIXED (user-compile verification pending)
+
+### SR-031 — RSI is Wilder-smoothed with an anchored rolling cache (D3b)
+MQL5 iRSI is Wilder smoothing, not a simple mean of deltas - a naive
+per-row average diverges by 5-15 RSI points in trends. The port seeds
+the oldest computable row from the SMA of the first 14 deltas and
+smooths forward (newest direction), the same seed-and-smooth contract
+as D2's AtrWilder. Rows live in S.rsiU/S.rsiD (-1 = empty) and are
+anchored to S.rsiAnchor = m1[1].Time at fill: the M1 series is rebuilt
+wholesale on every new bar, so any anchor mismatch (or length change)
+invalidates every row before use. RSI reads closed bars only (rows >=
+1); RsiAtShift resolves swing times through the same IBarShift the
+engines use, so divergence stays backfill-deterministic.
+Status: FIXED (user-compile verification pending)
+
+### SR-032 — news CSV resolves beside Documents, behavior verbatim (D3b)
+MQL5 reads InpNewsFile from MQL5/Files. ResolveNewsPath honors a
+rooted/absolute InpNewsFile as-given and otherwise looks beside the
+user's Documents folder (visible and writable; the cTrader process
+directory is neither); the missing-file warning names the exact path
+tried. Everything else is verbatim: day-keyed reload, NEW-Q header
+skip ("date"/"DATE"/"Date" first field), ';' delimiter, per-event
+block_min override, warn-once then filter INACTIVE (entries NOT
+blocked), and the NEWS_STRICT chart-symbol spread-spike proxy.
+(Earlier in the D3b pass a calendar-schedule news engine was drafted
+from memory against input names that do not exist in v501; it was
+deleted unread and replaced by this faithful port of MQL5:28015+.)
+Status: FIXED (user-compile verification pending)

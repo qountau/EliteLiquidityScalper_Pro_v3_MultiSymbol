@@ -50,6 +50,9 @@ FRAMEWORK = {
     "CultureInfo": "InvariantCulture CurrentCulture".split(),
     "DayOfWeek": "Sunday Monday Tuesday Wednesday Thursday Friday Saturday".split(),
     "DateTimeKind": "Utc Local Unspecified".split(),
+    "File": "Exists ReadAllLines ReadAllText WriteAllText WriteAllLines AppendAllText Delete Copy Move".split(),
+    "Path": "IsPathRooted Combine GetFileName GetDirectoryName GetFullPath".split(),
+    "DateTimeStyles": "None AllowWhiteSpaces AssumeUniversal".split(),
     "Stopwatch": "StartNew Start Stop Elapsed ElapsedMilliseconds ElapsedTicks".split(),
     "object": "ToString GetHashCode Equals GetType".split(),
     "Type": "GetType".split(),
@@ -401,8 +404,18 @@ def main():
                     if v not in KEYWORDS and t != 'return':
                         ltypes[v] = t if t != 'var' else ltypes.get(v, 'var')
                 TYPEPAT = r'(?:var|bool|int|uint|long|ulong|double|float|string|char|DateTime|TimeSpan|object|dynamic|[A-Z][A-Za-z0-9_\.]*)(?:<[^;(){}]*>)?(?:\[[,\s]*\])?'
-                INIT = r'(?:[^;,()]+|\([^()]*\))*'
-                for dm in re.finditer(TYPEPAT + r'\s+([A-Za-z_][A-Za-z0-9_]*\s*(?:=\s*' + INIT + r')?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s*(?:=\s*' + INIT + r')?)*)\s*;', text):
+                INIT = r'(?:[^;,(){}]+|\([^()]*\))*'  # v501-D3b: brace-free runs (brace initializers fail fast instead of 2^n backtracking)
+                # v501-D3b: collapse paren groups before multi-decl parsing so
+                # nested calls (Clamp(f(x),...)) and their inner commas never
+                # reach the backtracking-prone INIT matcher. ltypes only; the
+                # later resolution passes still run on the original text.
+                stext = text
+                for _ in range(10):
+                    stext2 = re.sub(r'\([^()]*\)', '', stext)
+                    if stext2 == stext:
+                        break
+                    stext = stext2
+                for dm in re.finditer(TYPEPAT + r'\s+([A-Za-z_][A-Za-z0-9_]*\s*(?:=\s*' + INIT + r')?(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s*(?:=\s*' + INIT + r')?)*)\s*;', stext):
                     m0 = re.match(TYPEPAT + r'\s+', dm.group(0))
                     if not m0:
                         continue

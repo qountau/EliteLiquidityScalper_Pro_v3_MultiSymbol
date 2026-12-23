@@ -131,6 +131,10 @@ namespace EliteLiquidityScalper
         public const int VOL_WINDOW = 60; // MQL5:3446 M1 bars for volume baseline
         public const int M1_HISTORY = 300; // MQL5:3447 M1 bars copied per update
         public const int M15_HISTORY = 64; // MQL5:3448 M15 bars copied per update
+        public const int M5_HISTORY = 48; // D3b: M5 bars copied per update (MTF bias needs 34)
+        public const int H1_HISTORY = 64; // D3b: H1 bars copied per update (MTF bias needs 34)
+        public const int H4_HISTORY = 264; // D3b: H4 bars copied per update (200-cell percentile + 60 ATR headroom + guards)
+        public const int D1_HISTORY = 16; // D3b: D1 bars copied per update (prior-day extremes + SMC15 doctrine)
         public const int BACKFILL_BARS = 240; // MQL5:3449 bars replayed on first run (4 hours M1)
         public const int DEAL_DEDUP_CAP = 256; // MQL5:3450 processed deal tickets kept
         public const int SECONDS_PER_M1 = 60; // MQL5:3451

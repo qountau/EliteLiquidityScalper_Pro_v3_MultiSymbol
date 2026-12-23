@@ -121,6 +121,19 @@ namespace EliteLiquidityScalper
 
         public static int StringLen(string s) { return s == null ? 0 : s.Length; }
 
+        // MQL5 StringToTime: parses "yyyy.mm.dd hh:mi[:ss]" (and ISO dashes).
+        // Unparseable -> DateTime.MinValue (MQL5's 0); Kind Unspecified =
+        // server time, matching MQL5 datetime semantics.
+        public static DateTime StringToTime(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return DateTime.MinValue;
+            string[] fmts = { "yyyy.MM.dd HH:mm:ss", "yyyy.MM.dd HH:mm", "yyyy.MM.dd",
+                              "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd" };
+            DateTime v;
+            if (DateTime.TryParseExact(s.Trim(), fmts, Inv, DateTimeStyles.None, out v)) return v;
+            return DateTime.MinValue;
+        }
+
         // MQL5 StringSubstr(string, start, length=-1). Out-of-range -> "" (no throw).
         public static string StringSubstr(string s, int start, int length = -1)
         {
