@@ -575,3 +575,14 @@ asymmetry faithfully preserved: RR-gate epsilon is NONE in preflight, -0.001
 in ValidateCandidate, -0.0001 in BuildTradePlan (MQL5's own numbers, not a
 port inconsistency).
 Status: CLEAN (no repairs; funnel verified gate by gate)
+
+### SR-051 - audit Cycle 6: loss-circuit sweep (CLEAN, 0 defects)
+V66 burst rings: portfolio (==N once-per-chain trip, ring index
+(head-N+8)%8, window + no-extension guards, Unix0 sentinel) and
+same-symbol (oldest-slot overwrite, in-window count, per-symbol until)
+twinned line by line. DecayConsecLossStreak (the Cycle-1 repair)
+re-verified exact incl. the sliding-window re-arm. V67DayCapRefresh
+twinned incl. the init-pass-vs-rollover counter rule; both call sites
+(deal-fold path + exec admission gate, the V67-1 deadlock fix) present
+with identical guard contexts.
+Status: CLEAN (no repairs; loss circuits verified ring by ring)
