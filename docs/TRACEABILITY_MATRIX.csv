@@ -18,14 +18,14 @@ F-060,StructureEngine,Swings/BOS/CHoCH,Swing points + BOS/CHoCH + fresh-event tr
 F-061,LiquidityEngine,Pools/zones/target ranker,96 pools/symbol + decay + FVG/OB lifecycle + target ranker,Engines/LiquidityEngine.cs,Custom,Liquidity parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-070,Scoring,Confluence + chains + env mod,Score/tier/RR floor + relief bands + causal chains,Engines/ScoreEngine.cs+QualityEngine.cs+SweepIntelEngine.cs+CtxStatsEngine.cs,Custom,Score parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Engines/DetectEngine.cs + ACDetectEngine.cs + IFVGEngine.cs + VPEngine.cs (ACx4 rebuilt incl IFVG v5 + VA_REV v4.97 + 3 legacy + orchestrator; 8/8 wired),Custom,Detector parity x8,,IMPLEMENTED,NOT COMPILED,NOT TESTED
-F-081,Archetypes,EvaluateCandidateTriggers,TOUCH/MARKET trigger eval + cooldowns + invalidation,Strategy/TriggerEval.cs,Custom,Trigger parity,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-081,Archetypes,EvaluateCandidateTriggers (§39:26430-26662),TOUCH/MARKET trigger eval + cooldowns + invalidation (+VA_REV own cooldown),Engines/TradingCoreEngine.cs (TryFire/EvaluateCandidateTriggers; exec via SR-040 seam -> D5b TRUE §38),Custom,Trigger parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-090,SMC15,SMC15_* (2095+),SMC Doctrine v3.15 gate package,Engines/SMC15Engine.cs,Custom,Doctrine parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-100,EntryEngine,EE v1.10 (31062+),Tape probes + adaptive gates + shadow learning + flow gov,Strategy/EntryEngine.cs,Custom,EE parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-110,CampaignBasket,Campaign + V70,Basket pyramiding + basket R + VWAP BE + close-all,Trading/BasketManager.cs,Hedging/Netting compat,Basket parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-111,VolleyFleet,V74-V76,Fleet slicing + async burst + guarantee + true-cost admission,Trading/FleetManager.cs,ExecuteMarketOrderAsync,Fleet parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-120,Exits,ManagePositions + TP1/BE/trail,TP1 gov + BE v5.00 + trails + partials + scratches + cutters,Trading/ExitLadder.cs,ModifyPosition/Close,Exit parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-121,Exits,V93 close guard,In-flight close guard + honest retcodes + sweep close,Trading/CloseGuard.cs,Async callbacks,Close-guard test,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-130,Risk,Preflight + sizing,OrderCalcProfit sizing + caps + DD + consec-loss + parole,Trading/RiskManager.cs,Account.* + custom,Risk parity,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-130,Risk,Preflight + sizing (§34-36:23897-24758),OrderCalcProfit sizing + caps + DD + consec-loss + parole,Engines/TradingCoreEngine.cs (RunPreflight 13 checks + CalcLots/V2 + FinalizeStops + BuildTradePlan A/B; DD/consec/exposure writers -> D5b/D8),Account.* + custom,Risk parity,,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-140,Governors,CEG/AEG/TP1G/TG/KS/RRC,Cell governance + temporal + kill-switch + RR cortex,Governors/*.cs,Custom,Governor parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-150,AdaptiveCore,AC (6179+),Edge book + forensics + AWARE funnel + evidence gates,Adaptive/*.cs,Custom,AC parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-160,MetaLabel,Meta pipeline (5352+),Walk-forward weights + barrier labels + meta gate,Adaptive/MetaLabel.cs,Custom,Meta parity,,NOT STARTED,NOT COMPILED,NOT TESTED

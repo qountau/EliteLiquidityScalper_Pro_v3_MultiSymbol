@@ -38,7 +38,6 @@ namespace EliteLiquidityScalper
                 partial void V501_OodFoldBar(int si, SymCtx S);
         partial void DetectAllCandidates(SymCtx S);
         partial void ManagePositions(int si);
-        partial void EvaluateCandidateTriggers(int si);
         partial void HandleDailyReset();   // D8: equity-day rollover
 
         // MQL5:28524. v3.11 flip watch: logs on state CHANGE only.

@@ -362,3 +362,27 @@ TickVolume, MqlTick.Bid/Ask) while codegen'd twins keep MQL5 snake_case — the
 18-issue D4d gate catch was entirely this casing split. static_check runs on the
 AMALGAM (per-file runs false-positive on cross-file members).
 Status: FIXED (pattern; applied in VPEngine.cs)
+
+### SR-039 — TickValue semantics + OCP twin (D5a)
+cTrader Symbol.TickValue = account-currency value of one tick for a 1-lot
+position — identical to MT5 SYMBOL_TRADE_TICK_VALUE. TickValuePerPoint keeps
+the MQL5 formula (tv x point/tickSize) off the cached SafeGetSymbol handle and
+never throws (0.0 = unknown; every money formula fails safe). cTrader exposes
+no hypothetical-profit call, so OrderCalcProfitLoss applies the terminal's own
+formula (|entry-sl|/point x tvpp); 0.0 fails into the MQL5 tick-value fallback
+exactly as a failed OCP call does. Check-1 broker gate = _connected &&
+_accountReady (no per-symbol trade-mode in cTrader); stops/freeze levels stay
+SR-014 zeros.
+Status: FIXED (pattern; applied in TradingCoreEngine.cs)
+
+### SR-040 — Bool-returning cross-drop seams use partial void + box (D5a)
+A partial method without implementation must return void (C# spec — partial
+bool without impl is CS8795; out params are illegal on vanishing calls). So a
+bool-returning seam owned by a later drop is declared `partial void Seam(...,
+Box box)` with a tiny mutable reference-type box defaulting to the honest
+pre-drop value; the call vanishes until the owning drop implements the seam.
+D5a: ExecuteMarketOrderSeam (+ExecFireBox.fired=false) — TryFire's fired/fail
+branches stay verbatim MQL5; until D5b every attempt records EXEC_FAIL/BLOCKED
+with g_lastExecRej=REJ_EXECUTION (zero fills, zero fake logic). D5b implements
+the TRUE §38 ExecuteMarketOrder, deletes the seam, rewires TryFire.
+Status: FIXED (pattern; applied in TradingCoreEngine.cs/TryFire)
