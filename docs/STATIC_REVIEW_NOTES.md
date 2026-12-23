@@ -586,3 +586,27 @@ twinned incl. the init-pass-vs-rollover counter rule; both call sites
 (deal-fold path + exec admission gate, the V67-1 deadlock fix) present
 with identical guard contexts.
 Status: CLEAN (no repairs; loss circuits verified ring by ring)
+
+### SR-052 - audit Cycle 7: money-guard sweep (CLEAN, 0 defects)
+RefreshPortfolioSnapshot twinned end to end (O(1) exposure cache, live-SL
+risk vs plan-risk fallback, 15 s fleet-bucket unit dedup, riskInPlayPct).
+OrderCalcMarginTwin: GetEstimatedMargin off normalized units, price leg
+documented as no-target (live-quote margining), error leg in
+_lastMarginError; the 8-try halve-and-renormalize loop twins (0.80
+free-margin factor, REJ_MARGIN both exits). Account snapshot parity
+re-verified: MQL5 refreshes equity+balance+freeMargin on ALL paths
+(:15589/:15714/timer); C# RefreshAccountSnapshot copies all three on all
+three shell paths (OnTick x2 + OnTimer via the Cycle-2 fix).
+Status: CLEAN (no repairs; money guards verified dollar by dollar)
+
+## FIVE CONSECUTIVE CLEAN CYCLES ACHIEVED (Cycles 3-7)
+C1: 11 defects found+repaired (structure/seams). C2: 1 found+repaired
+(timer balance staleness) + math harness green. C3: CLEAN (safety/
+semantics). C4: CLEAN (time/news/persistence). C5: CLEAN (entry funnel).
+C6: CLEAN (loss circuits). C7: CLEAN (money guards). Counter = 5.
+Standing unverified items (NOT defects): cTrader compilation (no Spotware
+tooling in sandbox), Server.Time==UTC live confirmation (SR-028 documents
+the failure mode), terminal-flat RSI + MT5 round-half conventions
+(negligible, documented in SR-047). 242 MISSING functions remain D7/D8
+scope (Manage/exit ladder, panel, diagnostics) - tracked in
+docs/FUNCTION_INVENTORY.csv, none in the verified D6 runtime path.
