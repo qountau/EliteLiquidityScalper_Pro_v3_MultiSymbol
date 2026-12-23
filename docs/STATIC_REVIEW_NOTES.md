@@ -548,3 +548,18 @@ Retcode shims DONE=10009/ERROR=10011/POSITION_CLOSED=10096 match the MQL5
 comments (:24911-24912); my initial memory of 10026 was WRONG - the source
 is the authority, and the shim agrees with it. NON-DEFECT.
 Status: CLEAN (no repairs; safety block verified end to end)
+
+### SR-049 - audit Cycle 4: time/news/persistence sweep (CLEAN, 0 defects)
+Clock: GMT auto-sentinel (-99) + both branches identical (D3Init:22-25 vs
+MQL5:15525-15529); both g_gmtOffset call sites ADD exactly like MQL5:33457/
+:25221 (incl. the original's quirky server+offset convention - parity, not
+correction, is the mandate); TimeGMT==Server.Time documented (SR-028) with
+the non-UTC failure mode stated (live-verification assumption, same class
+as compilation NOT VERIFIED). News: NewsBlocked line-exact (inclusive
+bounds, per-event block_min, NEWS_STRICT spike proxy); CSV parse twins
+header-detect/empty-break/MAX cap; StringToTime covers yyyy.MM.dd HH:mm via
+TryParseExact Invariant (no TZ shift, Kind-safe comparisons). PosState:
+44-field join order + precisions identical; parse indices identical incl.
+the v4.71 f[34]-be2 fix and meta_valid deliberately unrestored; >=35-col
+gate both sides; List-pattern StringSplit (the Cycle-1 lesson applied).
+Status: CLEAN (no repairs; time/news/persistence verified end to end)
