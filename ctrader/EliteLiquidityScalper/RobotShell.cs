@@ -118,6 +118,10 @@ namespace EliteLiquidityScalper
             if (g_gmtAuto)
                 g_gmtOffset = (int)(TimeTradeServer() - TimeGMT()).TotalSeconds;
             NewsRefresh(false);
+            RefreshAccountSnapshot();   // AUDIT Cycle 2: MQL5 refreshes live in
+            // BOTH OnTick and PortfolioPass; SnapshotAccountState copies these
+            // shell fields into g_equity/g_balance, so timer passes must renew
+            // them (no chart tick may arrive between passes).
             PortfolioPass();
             SymbolPassLoop();
             DrawSchedulerTick();

@@ -509,3 +509,24 @@ CEG_Cell/SYN_AnyLive twins (deleted; canonicals in TradingCore/Session).
 Verified false alarms (no change): `SessionEngine:56` int-compare (the twin
 struct uses int, not the enum) and the Friday-late entry veto (twinned).
 Status: FIXED (gates + syntax-parse + inventory re-verified)
+
+### SR-047 — audit Cycle 2: mathematical verification (tools/math_audit.py)
+Transcription-differential + independent-standard harness, all bounds hold:
+T1 NormalizeLots bitwise-identical incl. the 1e-9 dust epsilon (15 vectors);
+T2 CalcLots bitwise-identical across 6 symbol archetypes + zero/edge guards
+(EURUSD 1%/15pip = 0.66 lots verified); T3 OrderCalcProfitLoss == the MT5
+OrderCalcProfit terminal formula to 1.1e-16 (FP op-order only - the twin is
+algebraically identical: dist/point x tv x point/tsz == dist/tsZ x tv); T4/T5
+manual-Wilder ATR/RSI == textbook (full-history seed) to 6e-11/3.4e-9 on the
+300-bar M1 window and <=0.21% on the 64-bar M15 window (5% seed-weight bound;
+seed influence decays (13/14)^k); T6 RR-gate -0.0001 epsilon cliff documented
+both sides; T7 lots->units exact with step-floor dust absorption. Findings
+repaired: (1) timer-pass balance staleness - SnapshotAccountState copies the
+shell _balance/_equity which refreshed on OnTick only; OnTimer now calls
+RefreshAccountSnapshot() (MQL5 refreshes in both paths). Documented
+assumptions (negligible impact): RSI returns 50.0 on 14+ identical closes
+(terminal-flat behavior unverified); NormalizeDouble halves-away (MT5
+half-mode unverified, affects only 8th-digit rounding); M15-ATR <=0.21%
+window-seed gap. The harness caught two of its own comparison bugs first
+(textbook off-by-one-bar + prev-close wiring) - method self-checks.
+Status: FIXED (1 repair; harness green, persisted)
