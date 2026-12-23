@@ -386,3 +386,41 @@ branches stay verbatim MQL5; until D5b every attempt records EXEC_FAIL/BLOCKED
 with g_lastExecRej=REJ_EXECUTION (zero fills, zero fake logic). D5b implements
 the TRUE §38 ExecuteMarketOrder, deletes the seam, rewires TryFire.
 Status: FIXED (pattern; applied in TradingCoreEngine.cs/TryFire)
+
+### SR-041 — cTrader close-path platform adaptations (D5b)
+MT5 deals and cTrader history rows are not 1:1. LedgerEngine.cs bridges the
+gap; every deviation below is conservative (fails toward safety, never toward
+phantom fills) and journaled at the call site: (1) magic filter = Label match
+on live positions, Comment match on history rows (HistoricalTrade exposes no
+position Label; §38 must stamp BOTH). (2) No per-deal push for partials — the
+Positions.Closed/Modified events trigger ScanHistoryBridge, and ReconcilePositions
+re-polls at 1 Hz; the g_seenDeals ring (keyed by ClosingDealId) keeps the union
+idempotent, backtest included. (3) No entry-deal cost leg — banked_money starts
+0.0 (final-deal NetProfit already includes swap+commission, so close totals
+stay exact; entry commission is invisible to R, same as v4.30). (4) No
+opening-order SL in history — recovery ladder rung 2 (RecoverSLFromHistory) is
+absent; file-less restarts answer via the CURRENT-SL heuristic + AC onSide rule
+(R stats off, exits unaffected). (5) §14 dayRealized sums HistoricalTrade.NetProfit
+per closed position (whole-position net incl. entry leg) instead of OUT-deal-only
+profit — slightly more negative = the DD limiter trips earlier (safe direction).
+(6) §14 newest-first walk is order-agnostic (latest ClosingTime selection) —
+cTrader documents no History enumeration order. (7) Close sends map TradeResult
+to the MQL5 retcode space (DONE/ERROR + POSITION_CLOSED-by-absence) so the V93
+X1/X2 guard funnel is byte-identical logic. (8) Filling mode is account-level
+(no SetTypeFillingBySymbol); slippage args do not exist on ClosePosition (the
+V93_SweepClose Clamp(4x,10,500) has no target — dropped, documented).
+Status: FIXED (pattern; applied in LedgerEngine.cs/bridge)
+
+### SR-042 — D5b deferrals: AC forensics + §38 send path stay seams (D5b)
+D5b owns the ledger core (registry, rings, §13/§14/§15, PosState, V66/V68/V93,
+AC side TABLE + AC_MgmtRiskDist). Three neighbours stay `partial void` seams by
+dependency weight, not by oversight: (a) AC_OnFill/AC_OnClose (MQL5:9357/:9430)
+drag the submit/funnel/edge/loss-class/file subsystem (AC_OnSubmitV, AC_Funnel,
+AC_AK, AC_EdgeUpdate, BrkOnCloseUpdate, g_acH) — forensics-only, zero ledger
+impact, D8's with AC_OnPass/AC_Periodic. (b) RegisterNewPosition (MQL5:25142,
+single caller :26365) is the SYNC send-path registration (MetaBuildFeatures,
+SetupLiqClass, CandATR, IFVG consume, V74_StampFleet follow-up) — D6's with the
+TRUE §38 ExecuteMarketOrder. (c) V66ParseInit (InpIdxHalfV66/news-window parse)
+is admission-side — D8's; D5b inits only the burst rings. CORRECTS SR-040's
+"D5b implements §38" line: TryFire still records EXEC_FAIL/BLOCKED until D6.
+Status: DOCUMENTED (seams declared in LedgerEngine.cs:88-97; zero fills by design)

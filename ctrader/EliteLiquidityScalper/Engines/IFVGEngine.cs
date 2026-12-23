@@ -100,9 +100,7 @@ namespace EliteLiquidityScalper
         // ---- F7 cooldown (MQL5:11336-11337; owned here, D7 must not redeclare) ----
         private int g_awIfvgCoolBlk = 0;       // [F7]: IFVG re-entry cooldown blocks
         private DateTime[] g_ifvgLossUntil;    // [F7]: per-symbol IFVG cooldown expiry
-        // ---- book-position registry (MQL5:5300-5301; D5+ syncs from cTrader) ----
-        private PosTrack[] g_pos;
-        private int g_posCount = 0;
+        // ---- book-position registry: OWNED BY LedgerEngine (D5b). ----
 
         // Called once from ModuleInitD4; object arrays allocate per slot (SR-034).
         private void IFVG_ModuleInit()
@@ -123,8 +121,7 @@ namespace EliteLiquidityScalper
             g_ifvgSubMapZone = new int[ElsConstants.IFVG_SUBMAP_SLOTS];
             g_ifvgSubMapSub = new int[ElsConstants.IFVG_SUBMAP_SLOTS];
             g_ifvgLossUntil = new DateTime[mx];
-            g_pos = new PosTrack[ElsConstants.MAX_POS_TRACK];
-            for (int i = 0; i < g_pos.Length; i++) g_pos[i] = new PosTrack();
+            // (g_pos/g_posCount allocated by Ledger_ModuleInit — D5b owns the registry.)
         }
 
         // MQL5:11769. (IFVG_Clamp lives in ACDetectEngine.cs — shared.)

@@ -84,9 +84,11 @@ namespace EliteLiquidityScalper
         partial void ModuleInitD5()
         {
             TradingCore_ModuleInit();
+            ModuleInitD5b();   // ledger: registry, rings, recovery (runs after the D5a reset)
         }
         partial void ModuleDeinitD5()
         {
+            ModuleDeinitD5b();   // ledger: event detach + state flush
         }
         private void TradingCore_ModuleInit()
         {

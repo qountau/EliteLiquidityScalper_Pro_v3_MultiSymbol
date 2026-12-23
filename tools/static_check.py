@@ -95,13 +95,19 @@ CALGO = {
     "TimeFrame": "Minute Minutes Hour Hours Daily Minute5 Minute15 Hour4".split(),
     "Position": "Id SymbolName TradeType VolumeInUnits EntryPrice CurrentPrice "
                 "StopLoss TakeProfit NetProfit GrossProfit Swap Commissions Label "
-                "Comment MagicNumber Pips".split(),
-    "Positions": "Count Find".split(),
+                "Comment MagicNumber Pips Quantity Symbol EntryTime Margin Channel "
+                "Deals HasTrailingStop LastUpdateTime StopLossBreakEven StopLossTriggerMethod "
+                "Close ModifyStopLossPips ModifyStopLossPrice ModifyTakeProfit "
+                "ModifyTakeProfitPips ModifyTakeProfitPrice ModifyTrailingStop ModifyVolume "
+                "Reverse".split(),
+    "Positions": "Count Find FindById FindAll Opened Closed Modified".split(),
     "PendingOrder": "Id SymbolName TradeType VolumeInUnits TargetPrice StopLoss "
                     "TakeProfit Label Comment".split(),
     "PendingOrders": "Count".split(),
-    "HistoricalTrade": "SymbolName NetProfit ClosingTime EntryTime VolumeInUnits".split(),
-    "History": "Count".split(),
+    "HistoricalTrade": "SymbolName NetProfit ClosingTime EntryTime VolumeInUnits Quantity "
+                "PositionId Comment ClosingDealId ClosingPrice Pips TradeType EntryPrice "
+                "Label GrossProfit Commissions Swap Balance Symbol Channel ClosingDeal".split(),
+    "History": "Count FindByPositionId".split(),
     "Account": "Balance Equity Number Type PreciseLeverage".split(),
     "AccountType": "Netted Hedged".split(),
     "TradeType": "Buy Sell".split(),
