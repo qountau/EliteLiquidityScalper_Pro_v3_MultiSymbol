@@ -4003,16 +4003,30 @@ namespace EliteLiquidityScalper
                 if (a is long) return (long)a;
                 if (a is int) return (int)a;
                 if (a is uint) return (uint)a;
-                if (a is ulong) return (long)(ulong)a;
+                if (a is ulong) return unchecked((long)(ulong)a);
                 if (a is short) return (short)a;
                 if (a is byte) return (byte)a;
-                if (a is double) return (long)(double)a;
+                // SR-055: saturating double->long. A bare (long) cast throws
+                // OverflowException under cTrader's checked compilation for
+                // NaN/+/-Inf/huge operands reaching a %d/%u format; MQL5-style
+                // saturation (NaN->0) keeps the formatter total. Identical
+                // result for every in-range finite input.
+                if (a is double) return SaturateToLong((double)a);
                 if (a is bool) return ((bool)a) ? 1 : 0;
                 if (a is DateTime) return MqlTime.ToUnix((DateTime)a);
                 if (a is Enum) return Convert.ToInt64(a, Inv);
                 long v;
                 if (long.TryParse(Convert.ToString(a, Inv), NumberStyles.Any, Inv, out v)) return v;
                 return 0;
+            }
+
+            // SR-055: MQL5-saturating double->long for the %d/%u formatter path.
+            private static long SaturateToLong(double v)
+            {
+                if (double.IsNaN(v)) return 0L;
+                if (v >= 9223372036854775807.0) return long.MaxValue;
+                if (v <= -9223372036854775808.0) return long.MinValue;
+                return (long)v;
             }
 
             private static double ToDouble(object a)
@@ -5659,10 +5673,21 @@ namespace EliteLiquidityScalper
                 if (S.selfIdx == g_chartCtxIdx)               // v4.48 [VIZ]: IFVG walk, cheap signature
                 {
                     ulong isig = (ulong)S.ifvgCount;
-                    for (int q = 0; q < S.ifvgCount; q++)
-                        isig = isig * 33 + (ulong)S.ifvgs[q].id * 7
-                             + (ulong)(S.ifvgs[q].state + 1) * 3
-                             + (ulong)(int)(S.ifvgs[q].retestPen * 100.0);
+                    // SR-055 (OnTick OverflowException, user runtime 2026-12-23):
+                    // cTrader compiles cBots with CHECKED arithmetic - this
+                    // signature multiply overflows ulong once ifvgCount reaches
+                    // ~13 (33^12 > 2^64/33), aborting every pass mid-backfill
+                    // (detection lines printed, then crash; warmup never
+                    // completed, so no candidate ever fired). MQL5 ulong wraps
+                    // silently; unchecked {} restores the exact MQL5 wrap
+                    // semantics - the value is only a change signature.
+                    unchecked
+                    {
+                        for (int q = 0; q < S.ifvgCount; q++)
+                            isig = isig * 33 + (ulong)S.ifvgs[q].id * 7
+                                 + (ulong)(S.ifvgs[q].state + 1) * 3
+                                 + (ulong)(int)(S.ifvgs[q].retestPen * 100.0);
+                    }
                     if (isig != g_ifvgVizSig)
                     {
                         g_ifvgVizSig = isig;
@@ -5942,7 +5967,11 @@ namespace EliteLiquidityScalper
                 int samples = 0;
                 int liqCls = SetupLiqClass(S, c);
                 double qScore = (c.pre_adj_score > 0.0) ? c.pre_adj_score : preScore;
-                int qBand = (int)MqlMath.Clamp(MqlMath.MathFloor(qScore / 25.0), 0, 3);
+                // SR-055: a NaN score would slip Clamp (both comparisons false)
+                // and throw OverflowException on the checked (int) cast; band 0
+                // is the fail-safe cold cell. No change for finite scores.
+                int qBand = double.IsNaN(qScore) ? 0
+                            : (int)MqlMath.Clamp(MqlMath.MathFloor(qScore / 25.0), 0, 3);
                 int rrBand = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0, 3) : -1;
                 int symIdx = (S.selfIdx >= 0) ? S.selfIdx : -1;
                 double e = 0.0;
@@ -8003,7 +8032,14 @@ namespace EliteLiquidityScalper
                     _log.Print(MqlString.StringFormat(
                        "V88 P4 WALK-FORWARD HOUR BOOK armed: the static hour mask '%s' is SUPERSEDED (profile un-LOCKED - October's outcome-fitted book no longer binds unseen tapes; hour-book derivation deferred to D8, books read cold-open)",
                        InpHourMaskV68));
-                V66ParseInit_IdxNews();
+                // SR-055 (OnStart NullReferenceException, user runtime
+                // 2026-12-23): V66ParseInit_IdxNews() WRITES g_idxHalfV66 /
+                // g_nwStartV66 / g_nwEndV66 - it was called here, BEFORE those
+                // arrays were allocated below. With the default specs
+                // (InpIdxHalfV66="US30", InpNewsWinV66="15:28-16:05") the parse
+                // dereferenced null arrays and aborted OnStart right after the
+                // V88 banner (INIT COMPLETE never printed, Timer.Start never
+                // armed). The call now runs AFTER the allocation block.
                 int mx = ElsConstants.MAX_SYMBOLS;
                 g_sendBlockUntil = new DateTime[mx];
                 g_awMarginStreak = new int[mx];
@@ -8042,6 +8078,7 @@ namespace EliteLiquidityScalper
                 g_acPendHead = 0;
                 g_acPlanMode = new int[mx, 5];
                 g_acLatEwma = new double[mx];
+                V66ParseInit_IdxNews();   // SR-055: AFTER the g_idxHalfV66/g_nw* allocations above
 
                 g_atBanStreak = 0; g_atBanUntil = Unix0; g_atBanEvents = 0;
                 g_awMktClosed = 0;
@@ -9572,8 +9609,10 @@ namespace EliteLiquidityScalper
                     // v4.20: entry-time context snapshot (rich statistics + meta v2)
                     g_pos[g_posCount].ctx_regime = S.regime;
                     g_pos[g_posCount].ctx_liq_class = SetupLiqClass(S, c);
-                    g_pos[g_posCount].ctx_q_band = (int)MqlMath.Clamp(MqlMath.MathFloor(
-                                               (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score) / 25.0), 0.0, 3.0);
+                    // SR-055: NaN score guard (see CtxStatsEngine.qBand) - band 0.
+                    double qsBandNow = (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score);
+                    g_pos[g_posCount].ctx_q_band = double.IsNaN(qsBandNow) ? 0
+                            : (int)MqlMath.Clamp(MqlMath.MathFloor(qsBandNow / 25.0), 0.0, 3.0);
                     g_pos[g_posCount].ctx_rr_band = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0.0, 3.0) : -1;
                     g_pos[g_posCount].banked_money = 0.0;
                     g_pos[g_posCount].meta_label_time = Unix0;

@@ -208,7 +208,14 @@ namespace EliteLiquidityScalper
                 _log.Print(MqlString.StringFormat(
                    "V88 P4 WALK-FORWARD HOUR BOOK armed: the static hour mask '%s' is SUPERSEDED (profile un-LOCKED - October's outcome-fitted book no longer binds unseen tapes; hour-book derivation deferred to D8, books read cold-open)",
                    InpHourMaskV68));
-            V66ParseInit_IdxNews();
+            // SR-055 (OnStart NullReferenceException, user runtime
+            // 2026-12-23): V66ParseInit_IdxNews() WRITES g_idxHalfV66 /
+            // g_nwStartV66 / g_nwEndV66 - it was called here, BEFORE those
+            // arrays were allocated below. With the default specs
+            // (InpIdxHalfV66="US30", InpNewsWinV66="15:28-16:05") the parse
+            // dereferenced null arrays and aborted OnStart right after the
+            // V88 banner (INIT COMPLETE never printed, Timer.Start never
+            // armed). The call now runs AFTER the allocation block.
             int mx = ElsConstants.MAX_SYMBOLS;
             g_sendBlockUntil = new DateTime[mx];
             g_awMarginStreak = new int[mx];
@@ -247,6 +254,7 @@ namespace EliteLiquidityScalper
             g_acPendHead = 0;
             g_acPlanMode = new int[mx, 5];
             g_acLatEwma = new double[mx];
+            V66ParseInit_IdxNews();   // SR-055: AFTER the g_idxHalfV66/g_nw* allocations above
 
             g_atBanStreak = 0; g_atBanUntil = Unix0; g_atBanEvents = 0;
             g_awMktClosed = 0;
@@ -1777,8 +1785,10 @@ namespace EliteLiquidityScalper
                 // v4.20: entry-time context snapshot (rich statistics + meta v2)
                 g_pos[g_posCount].ctx_regime = S.regime;
                 g_pos[g_posCount].ctx_liq_class = SetupLiqClass(S, c);
-                g_pos[g_posCount].ctx_q_band = (int)MqlMath.Clamp(MqlMath.MathFloor(
-                                           (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score) / 25.0), 0.0, 3.0);
+                // SR-055: NaN score guard (see CtxStatsEngine.qBand) - band 0.
+                double qsBandNow = (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score);
+                g_pos[g_posCount].ctx_q_band = double.IsNaN(qsBandNow) ? 0
+                        : (int)MqlMath.Clamp(MqlMath.MathFloor(qsBandNow / 25.0), 0.0, 3.0);
                 g_pos[g_posCount].ctx_rr_band = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0.0, 3.0) : -1;
                 g_pos[g_posCount].banked_money = 0.0;
                 g_pos[g_posCount].meta_label_time = Unix0;

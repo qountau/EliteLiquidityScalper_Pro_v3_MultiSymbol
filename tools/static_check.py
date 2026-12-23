@@ -13,7 +13,8 @@ Checks, on the SINGLE-FILE build (default: ctrader/EliteLiquidityScalperProV3.cB
      (CS0266), FindCtxBySymbol misuse (CS0029), short-circuited out-assign
      (CS0165), enum/int mixing on verified-enum paths (CS0019/CS1503),
      int-stored .regime vs ENUM_REGIME and ENUM_STRUCT_DIR field vs (int) RHS
-     (SR-054 R6b/R6c).
+     (SR-054 R6b/R6c), integer hash accumulation outside unchecked{}
+     (SR-055 R7 - checked-overflow regression guard).
 
 Usage: python3 tools/static_check.py [path/to/unified.cs]
 Exit 0 = clean. Calibrated on D2.3 (user-compile-verified): must report zero.
@@ -600,6 +601,20 @@ def main():
         if re.search(r'\.structState\s*(==|!=)', l) and '(int)ENUM_STRUCT_DIR' in l \
                 and '(int)S.structState' not in l and '(int)s.structState' not in l:
             errors.append(f"{PATH}:{i + 1}: CS0019: ENUM_STRUCT_DIR field vs (int) RHS - cast LHS to (int) or drop RHS casts")
+    # R7 (SR-055, OnTick OverflowException user runtime 2026-12-23): integer
+    # hash/signature accumulators (x = x * k) overflow under cTrader's
+    # CHECKED compilation (the IFVG viz signature, BarPassEngine, threw once
+    # ifvgCount reached ~13). MQL5 ulong/int wraps silently, so faithful
+    # ports must wrap the accumulation in unchecked {}. Flag any
+    # sig/hash/checksum/fnv self-multiply not covered by an unchecked{}
+    # opened within the previous 6 lines (covers the house idiom
+    # `unchecked { for (...) isig = isig * 33 + ... }`).
+    hash_pat = re.compile(r'\b(\w*(?:sig|hash|checksum|fnv)\w*)\s*=\s*\1\s*\*\s*\d+', re.I)
+    for i, l in enumerate(clines):
+        if hash_pat.search(l):
+            window = clines[max(0, i - 6):i + 1]
+            if not any('unchecked' in w for w in window):
+                errors.append(f"{PATH}:{i + 1}: SR-055: integer hash accumulation outside unchecked {{}} - checked OverflowException risk (wrap in unchecked for MQL5 wrap semantics)")
 
     seen = set()
     uniq = []
