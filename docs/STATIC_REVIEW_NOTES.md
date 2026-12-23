@@ -563,3 +563,15 @@ TryParseExact Invariant (no TZ shift, Kind-safe comparisons). PosState:
 the v4.71 f[34]-be2 fix and meta_valid deliberately unrestored; >=35-col
 gate both sides; List-pattern StringSplit (the Cycle-1 lesson applied).
 Status: CLEAN (no repairs; time/news/persistence verified end to end)
+
+### SR-050 - audit Cycle 5: entry-funnel sweep (CLEAN, 0 defects)
+RunPreflight: 13/13 checks + 6b parole (V83 expiry) present in order; check
+7 line-exact incl. the 4-band cascade (relief/late/sweep/hiScore), counters,
+and funnel report. ValidateCandidate check 7 twins incl. the -0.001
+tolerance; SweepBandAdmit/HiScoreBandAdmit char-identical (sweep-exclusion,
+nested-band geometry). RRFloorFor/Idx + V68ParseInit exact (List split,
+(0.5,10.0) sanity bounds, exact symbol match). Documented original-side
+asymmetry faithfully preserved: RR-gate epsilon is NONE in preflight, -0.001
+in ValidateCandidate, -0.0001 in BuildTradePlan (MQL5's own numbers, not a
+port inconsistency).
+Status: CLEAN (no repairs; funnel verified gate by gate)
