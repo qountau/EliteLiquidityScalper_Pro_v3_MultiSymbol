@@ -530,3 +530,21 @@ half-mode unverified, affects only 8th-digit rounding); M15-ATR <=0.21%
 window-seed gap. The harness caught two of its own comparison bugs first
 (textbook off-by-one-bar + prev-close wiring) - method self-checks.
 Status: FIXED (1 repair; harness green, persisted)
+
+### SR-048 - audit Cycle 3: safety + platform-semantics sweep (CLEAN, 0 defects)
+Ownership: every position-mutation path verified magic-gated - sends label
+with MagicLabel() (Exec:1317/:1388); registry fills gated (Ledger:1863 pre
+:1867, Ledger:1991, Exec:1722 pre :1735); selection scans gated (Exec:902/
+918); weekend-flat sweep gated + reverse-iteration (Exec:912-925); no
+ModifyPosition surface exists yet (SafeModifySL lives in the unported Manage
+seam - nothing to mis-fire). Isolation: zero static shared position state,
+per-slot new() everywhere (SR-034 pattern holds), per-symbol ctx array.
+Events: Positions.Opened/Closed wired Ledger:465-466, unwired :478-479;
+ScanHistoryBridge day-bounded like HistorySelect. Sends: sync error map
+(NoMoney/MarketClosed/BadVolume/Disconnected/...) + async overload shape
+matches the cached cTrader contract (compilation still NOT VERIFIED).
+Pending-fill attribution is a CAP-modulo ring (Ledger:676) - bounded.
+Retcode shims DONE=10009/ERROR=10011/POSITION_CLOSED=10096 match the MQL5
+comments (:24911-24912); my initial memory of 10026 was WRONG - the source
+is the authority, and the shim agrees with it. NON-DEFECT.
+Status: CLEAN (no repairs; safety block verified end to end)
