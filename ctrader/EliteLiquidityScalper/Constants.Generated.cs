@@ -261,6 +261,7 @@ namespace EliteLiquidityScalper
         public const int BRK_FAIL_RING = 8; // MQL5:8463 deduplicated failed-break event ids per symbol
         public const int IFVG_LBUCKETS = 24; // MQL5:11543
         public const int IFVG_SUBMAP_SLOTS = 128; // MQL5:11558
+        public const int ARCH_COUNT = 9; // D4a: ENUM_ARCHETYPE slots incl ARCH_NONE (8 archetypes + NONE); CEG_AK must equal this
         public const int CEG_AK = 9; // MQL5:13894 must equal ARCH_COUNT (guarded in CEG_Init); v4.97 [VP-5]: 8 -> 9 (ARCH_VA_REV)
         public const int CEG_CELLS = (MAX_SYMBOLS * CEG_AK); // MQL5:13895
         public const int V501_FDIM = 9; // MQL5:14087

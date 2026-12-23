@@ -97,6 +97,7 @@ namespace EliteLiquidityScalper
         {
             if (si < 0 || si >= g_symCount) return;
             if (!g_ctx[si].enabled) return;
+            SMC15_Update(g_ctx[si].sym);   // D4a (MQL5:15781 hook 3: doctrine refresh, self-throttled)
 
             bool wasOK = g_ctx[si].dataOK;                 // v3.11: flip watch
             bool dataOK = UpdateMarketData(g_ctx[si]);

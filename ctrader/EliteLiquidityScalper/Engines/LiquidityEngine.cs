@@ -45,8 +45,9 @@ namespace EliteLiquidityScalper
             for (int k = 0; k < ElsConstants.SMC15_FVG_MAX; k++)
             { s.fvgLo[k] = 0.0; s.fvgHi[k] = 0.0; s.fvgDir[k] = 0; s.fvgT[k] = Unix0; }
             s.fvgCount = 0;
-            SMC15_Pool empty = new SMC15_Pool(); empty.kind = 0; empty.price = 0.0; empty.swept = false; empty.sweepTime = Unix0;
-            for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++) s.pools[k] = empty;
+            // SR-034 (D4a): MQL5 assigns struct COPIES per slot; aliasing one
+            // instance corrupts all 8 slots on the first pool write.
+            for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++) s.pools[k] = new SMC15_Pool();
             SMC15_states.Add(s);
             return n;
         }

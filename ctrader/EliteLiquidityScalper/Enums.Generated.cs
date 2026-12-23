@@ -127,8 +127,14 @@ namespace EliteLiquidityScalper
     // MQL5:2091
     public enum SMC15_POOL_KIND
     {
-    POOL_PDH=0, POOL_PDL=1, POOL_PWH=2, POOL_PWL=3,
-    POOL_ASIA_H=4, POOL_ASIA_L=5, POOL_EQH=6, POOL_EQL=7
+    POOL_PDH = 0,
+    POOL_PDL = 1,
+    POOL_PWH = 2,
+    POOL_PWL = 3,
+    POOL_ASIA_H = 4,
+    POOL_ASIA_L = 5,
+    POOL_EQH = 6,
+    POOL_EQL = 7
     }
 
     // MQL5:3086

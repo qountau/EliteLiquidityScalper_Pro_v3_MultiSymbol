@@ -295,3 +295,28 @@ blocked), and the NEWS_STRICT chart-symbol spread-spike proxy.
 from memory against input names that do not exist in v501; it was
 deleted unread and replaced by this faithful port of MQL5:28015+.)
 Status: FIXED (user-compile verification pending)
+
+### SR-033 — TRUE-port method collided with an earlier stub (D4a)
+ScoreEngine.cs ports the real MQL5:22194 BuildEventChain (sweep-anchored,
+returns chain length), but StrategyDoorEngine.cs already held a
+zone-anchored stub of the same name with no callers. Same-signature
+duplicates compile-fail the amalgam, so the stub was deleted and the
+StrategyDoor header now points at the TRUE port.
+Status: FIXED
+
+### SR-034 — one `new T()` aliased across every array slot (D4a)
+LiquidityEngine StateIndex assigned a single `new SMC15_Pool()` to all 8
+pool slots. MQL5 structs copy on assignment; C# classes alias, so all 8
+slots shared one object and a sweep flag on PDH would light every pool.
+Init loops now allocate per slot. Audit rule: every `slots[i] = new`
+must construct INSIDE the loop.
+Status: FIXED
+
+### SR-035 — oversized writes truncate mid-file without error (D4a)
+Three engine files (Score/Detect/SMC15) landed truncated mid-method with
+a `...[truncated N chars]` marker and the write still reported success.
+Truncated files fail the amalgam namespace-unwrap and nest everything
+downstream (390 cascade issues from 3 files). Rule: keep each file write
+small, verify line count + tail + marker-grep after every write, and
+treat any `...[truncated` marker on disk as a full stop-and-rebuild.
+Status: FIXED (process guard; all three files rebuilt verbatim and verified)

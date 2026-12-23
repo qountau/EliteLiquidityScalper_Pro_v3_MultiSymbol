@@ -16,10 +16,10 @@ F-040,VolumeEngine,Volume inputs + volWindow,Closed-bar volume soft factor + RVO
 F-050,SpreadEngine,UpdateSpreadState + ring,Points spread EMA + spike + percentile rank + vetoes,Engines/SpreadEngine.cs,Symbol.Spread,Spread parity,Fully ported 1:1 (D3a) - scan wiring in D11,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-060,StructureEngine,Swings/BOS/CHoCH,Swing points + BOS/CHoCH + fresh-event tracking,Engines/StructureEngine.cs,Custom,Structure parity,Fully ported 1:1 (D3b: 11 engines - structure/zones/liq/MTF/indicators/news/pass) - 0 static issues,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-061,LiquidityEngine,Pools/zones/target ranker,96 pools/symbol + decay + FVG/OB lifecycle + target ranker,Engines/LiquidityEngine.cs,Custom,Liquidity parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-070,Scoring,Confluence + chains + env mod,Score/tier/RR floor + relief bands + causal chains,Strategy/Scoring.cs,Custom,Score parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Strategy/Archetypes/*.cs,Custom,Detector parity x8,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-070,Scoring,Confluence + chains + env mod,Score/tier/RR floor + relief bands + causal chains,Engines/ScoreEngine.cs+QualityEngine.cs+SweepIntelEngine.cs+CtxStatsEngine.cs,Custom,Score parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
+F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Engines/DetectEngine.cs (6 legacy + orchestrator; ACx3+IFVG+VAREV in D4b/D4c),Custom,Detector parity x8,,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-081,Archetypes,EvaluateCandidateTriggers,TOUCH/MARKET trigger eval + cooldowns + invalidation,Strategy/TriggerEval.cs,Custom,Trigger parity,,NOT STARTED,NOT COMPILED,NOT TESTED
-F-090,SMC15,SMC15_* (2095+),SMC Doctrine v3.15 gate package,Strategy/Smc15.cs,Custom,Doctrine parity,,NOT STARTED,NOT COMPILED,NOT TESTED
+F-090,SMC15,SMC15_* (2095+),SMC Doctrine v3.15 gate package,Engines/SMC15Engine.cs,Custom,Doctrine parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-100,EntryEngine,EE v1.10 (31062+),Tape probes + adaptive gates + shadow learning + flow gov,Strategy/EntryEngine.cs,Custom,EE parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-110,CampaignBasket,Campaign + V70,Basket pyramiding + basket R + VWAP BE + close-all,Trading/BasketManager.cs,Hedging/Netting compat,Basket parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-111,VolleyFleet,V74-V76,Fleet slicing + async burst + guarantee + true-cost admission,Trading/FleetManager.cs,ExecuteMarketOrderAsync,Fleet parity,,NOT STARTED,NOT COMPILED,NOT TESTED

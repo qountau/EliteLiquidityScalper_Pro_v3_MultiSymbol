@@ -2955,8 +2955,14 @@ namespace EliteLiquidityScalper
         // MQL5:2091
         public enum SMC15_POOL_KIND
         {
-        POOL_PDH=0, POOL_PDL=1, POOL_PWH=2, POOL_PWL=3,
-        POOL_ASIA_H=4, POOL_ASIA_L=5, POOL_EQH=6, POOL_EQL=7
+        POOL_PDH = 0,
+        POOL_PDL = 1,
+        POOL_PWH = 2,
+        POOL_PWL = 3,
+        POOL_ASIA_H = 4,
+        POOL_ASIA_L = 5,
+        POOL_EQH = 6,
+        POOL_EQL = 7
         }
 
         // MQL5:3086
@@ -3625,6 +3631,7 @@ namespace EliteLiquidityScalper
             public const int BRK_FAIL_RING = 8; // MQL5:8463 deduplicated failed-break event ids per symbol
             public const int IFVG_LBUCKETS = 24; // MQL5:11543
             public const int IFVG_SUBMAP_SLOTS = 128; // MQL5:11558
+            public const int ARCH_COUNT = 9; // D4a: ENUM_ARCHETYPE slots incl ARCH_NONE (8 archetypes + NONE); CEG_AK must equal this
             public const int CEG_AK = 9; // MQL5:13894 must equal ARCH_COUNT (guarded in CEG_Init); v4.97 [VP-5]: 8 -> 9 (ARCH_VA_REV)
             public const int CEG_CELLS = (MAX_SYMBOLS * CEG_AK); // MQL5:13895
             public const int V501_FDIM = 9; // MQL5:14087
@@ -4405,6 +4412,363 @@ namespace EliteLiquidityScalper
             }
         }
 
+    // ---- Engines/CtxStatsEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:22358. Contextual statistics with shrinkage (Modules 30/31).
+            private void RecordCtxStat(ENUM_ARCHETYPE arch, int regime, int sessQ, int dir, double R)
+            {
+                if (!InpStatsCtxEnable) return;
+                int a = (int)arch;
+                if (a <= 0 || a >= (int)ENUM_ARCHETYPE.ARCH_COUNT) return;
+                for (int k = 0; k < g_ctxStatCount; k++)
+                    if (g_ctxStats[k].arch == a && g_ctxStats[k].regime == regime &&
+                        g_ctxStats[k].sessQ == sessQ && g_ctxStats[k].dir == dir)
+                    {
+                        g_ctxStats[k].trades++;
+                        if (R > 0.0) g_ctxStats[k].wins++;
+                        g_ctxStats[k].sumR += R;
+                        return;
+                    }
+                if (g_ctxStatCount >= ElsConstants.CTXSTAT_NODES) return;
+                CtxStatNode nd = new CtxStatNode();
+                nd.arch = a; nd.regime = regime; nd.sessQ = sessQ; nd.dir = dir;
+                nd.trades = 1; nd.wins = (R > 0.0) ? 1 : 0; nd.sumR = R;
+                g_ctxStats[g_ctxStatCount++] = nd;
+            }
+
+            // MQL5:22386. Shrunk contextual expectancy: node statistic blended
+            // toward the archetype GLOBAL by sample weight vs InpStatsShrinkK.
+            private double ContextualExpectancy(ENUM_ARCHETYPE arch, int regime,
+                int sessQ, int dir, ref int samples)
+            {
+                samples = 0;
+                int a = (int)arch;
+                if (a <= 0 || a >= (int)ENUM_ARCHETYPE.ARCH_COUNT) return 0.0;
+                int nN = 0;
+                double sumN = 0.0;
+                for (int k = 0; k < g_ctxStatCount; k++)
+                    if (g_ctxStats[k].arch == a && g_ctxStats[k].regime == regime &&
+                        g_ctxStats[k].sessQ == sessQ && g_ctxStats[k].dir == dir)
+                    { nN = g_ctxStats[k].trades; sumN = g_ctxStats[k].sumR; break; }
+                int nG = g_arch[a].trades;
+                double sumG = g_arch[a].sum_R;
+                samples = nN + nG;
+                if (samples < ElsConstants.CTXSTAT_MIN_GLOB) return 0.0;
+                if (nN <= 0) return 0.0;
+                double eN = sumN / (double)nN;
+                double eG = (nG > 0) ? sumG / (double)nG : 0.0;
+                double w = (double)nN / ((double)nN + InpStatsShrinkK);
+                return w * eN + (1.0 - w) * eG;
+            }
+
+            // MQL5:22411. Shrinkage helper: a node statistic blended toward its
+            // blended PARENT by sample weight n/(n+K).
+            private double BlendStat(int n, double sum, double parentE, double K)
+            {
+                if (n <= 0) return parentE;
+                double e = sum / (double)n;
+                double w = (double)n / ((double)n + K);
+                return w * e + (1.0 - w) * parentE;
+            }
+
+            // MQL5:22420. v4.20 [P2-10]: RICH hierarchical contextual expectancy.
+            // L5 leaf -> L4 (+q) -> L3 (arch/regime/sess/dir) -> L2 (legacy pooled
+            // nodes) -> L1 (archetype global), each level blending toward its parent.
+            private double RichCtxExpectancy(ENUM_ARCHETYPE arch, int regime, int sessQ,
+                int dir, int liqClass, int qBand, int rrBand, int symIdx, ref int samples)
+            {
+                samples = 0;
+                int a = (int)arch;
+                if (a <= 0 || a >= (int)ENUM_ARCHETYPE.ARCH_COUNT) return 0.0;
+                if (!InpStatsRichOn) return 0.0;
+
+                int nG = g_arch[a].trades;
+                double eG = (nG > 0) ? g_arch[a].sum_R / (double)nG : 0.0;
+
+                int nL2 = 0; double sumL2 = 0.0;
+                for (int k = 0; k < g_ctxStatCount; k++)
+                    if (g_ctxStats[k].arch == a && g_ctxStats[k].regime == regime &&
+                        g_ctxStats[k].sessQ == sessQ && g_ctxStats[k].dir == dir)
+                    { nL2 = g_ctxStats[k].trades; sumL2 = g_ctxStats[k].sumR; break; }
+                double eL2 = BlendStat(nL2, sumL2, eG, 8.0);
+
+                int nL3 = 0; double sumL3 = 0.0;
+                for (int k = 0; k < g_richCount; k++)
+                    if (g_rich[k].arch == a && g_rich[k].regime == regime &&
+                        g_rich[k].sessQ == sessQ && g_rich[k].dir == dir)
+                    { nL3 += g_rich[k].trades; sumL3 += g_rich[k].sumR; }
+                double eL3 = BlendStat(nL3, sumL3, eL2, 6.0);
+
+                int nL4 = 0; double sumL4 = 0.0;
+                if (qBand >= 0)
+                    for (int k = 0; k < g_richCount; k++)
+                        if (g_rich[k].arch == a && g_rich[k].regime == regime && g_rich[k].sessQ == sessQ &&
+                            g_rich[k].dir == dir && g_rich[k].qBand == qBand)
+                        { nL4 += g_rich[k].trades; sumL4 += g_rich[k].sumR; }
+                double eL4 = (qBand >= 0) ? BlendStat(nL4, sumL4, eL3, 8.0) : eL3;
+
+                int nL5 = 0; double sumL5 = 0.0;
+                if (qBand >= 0 && rrBand >= 0 && liqClass >= 0)
+                    for (int k = 0; k < g_richCount; k++)
+                        if (g_rich[k].arch == a && g_rich[k].regime == regime && g_rich[k].sessQ == sessQ &&
+                            g_rich[k].dir == dir && g_rich[k].qBand == qBand &&
+                            g_rich[k].liqClass == liqClass && g_rich[k].rrBand == rrBand &&
+                            (g_rich[k].symIdx < 0 || symIdx < 0 || g_rich[k].symIdx == symIdx))
+                        { nL5 += g_rich[k].trades; sumL5 += g_rich[k].sumR; }
+                double eL5 = (qBand >= 0 && rrBand >= 0 && liqClass >= 0)
+                             ? BlendStat(nL5, sumL5, eL4, InpStatsRichK) : eL4;
+
+                samples = nG + nL3;
+                if (nG + nL3 < ElsConstants.CTXSTAT_MIN_GLOB) return 0.0;
+                return eL5;
+            }
+
+            // MQL5:22488. Record a closed trade into the rich leaf store (bounded;
+            // a full store evicts the fewest-trades node).
+            private void RichRecordCtxStat(ENUM_ARCHETYPE arch, int regime, int sessQ,
+                int dir, int liqClass, int qBand, int rrBand, int symIdx, double R)
+            {
+                if (!InpStatsRichOn || !InpStatsCtxEnable) return;
+                int a = (int)arch;
+                if (a <= 0 || a >= (int)ENUM_ARCHETYPE.ARCH_COUNT) return;
+                DateTime now = TimeCurrent();
+                for (int k = 0; k < g_richCount; k++)
+                    if (g_rich[k].arch == a && g_rich[k].regime == regime && g_rich[k].sessQ == sessQ &&
+                        g_rich[k].dir == dir && g_rich[k].liqClass == liqClass && g_rich[k].qBand == qBand &&
+                        g_rich[k].rrBand == rrBand && g_rich[k].symIdx == symIdx)
+                    {
+                        g_rich[k].trades++;
+                        if (R > 0.0) g_rich[k].wins++;
+                        g_rich[k].sumR += R;
+                        g_rich[k].last_used = now;
+                        return;
+                    }
+                if (g_richCount >= ElsConstants.CTX_RICH_NODES)
+                {
+                    int victim = 0;
+                    for (int k = 1; k < g_richCount; k++)
+                        if (g_rich[k].trades < g_rich[victim].trades) victim = k;
+                    for (int q = victim; q < g_richCount - 1; q++) g_rich[q] = g_rich[q + 1];
+                    g_richCount--;
+                }
+                RichCtxStatNode nd = new RichCtxStatNode();
+                nd.arch = a; nd.regime = regime; nd.sessQ = sessQ; nd.dir = dir;
+                nd.liqClass = liqClass; nd.qBand = qBand; nd.rrBand = rrBand; nd.symIdx = symIdx;
+                nd.trades = 1; nd.wins = (R > 0.0) ? 1 : 0; nd.sumR = R; nd.last_used = now;
+                g_rich[g_richCount++] = nd;
+            }
+
+            // MQL5:22524. v4.30 [P0-C]/v4.31 [audit-3c]: the pool's OWN liquidity
+            // class, mapped from its own registry facts (tier, kind, cluster size).
+            private int PoolLiqClass(LiquidityPool p)
+            {
+                if (p.tier == ENUM_LIQ_TIER.LIQ_TIER_1_EXTERNAL) return (int)ENUM_LIQ_CLASS.LIQ_EXTERNAL;
+                if (p.kind == ENUM_LIQ_KIND.LIQ_KIND_EQH || p.kind == ENUM_LIQ_KIND.LIQ_KIND_EQL || p.cluster_size >= 2.0)
+                    return (int)ENUM_LIQ_CLASS.LIQ_EQUAL;
+                if (p.tier == ENUM_LIQ_TIER.LIQ_TIER_2_SESSION) return (int)ENUM_LIQ_CLASS.LIQ_SESSION;
+                return (int)ENUM_LIQ_CLASS.LIQ_INTERNAL;
+            }
+
+            // MQL5:22537. Setup-relevant liquidity class: swept side for reversals,
+            // target side for continuations; the candidate's own registry links are
+            // authoritative, the side aggregate is the fallback.
+            private int SetupLiqClass(SymCtx S, SetupCandidate c)
+            {
+                bool reversal = (c.arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV || c.arch == ENUM_ARCHETYPE.ARCH_CHOCH_REV);
+                int sideClass = reversal ? ((c.dir > 0) ? S.liqBelowClass : S.liqAboveClass)
+                                         : ((c.dir > 0) ? S.liqAboveClass : S.liqBelowClass);
+                if (!InpLiqRegistryOn) return sideClass;
+                ulong pid = reversal ? c.pool_id : c.target_pool_id;
+                if (pid == 0) pid = c.pool_id;
+                if (pid > 0)
+                    for (int k = 0; k < S.liqCount; k++)
+                        if (S.liq[k].active && S.liq[k].pool_id == pid)
+                            return PoolLiqClass(S.liq[k]);
+                return sideClass;
+            }
+
+            // MQL5:22558. Bounded +/- CTX_SCORE_CAP score adjustment from the (rich)
+            // shrunk contextual expectancy. The key mirrors exactly what
+            // RegisterNewPosition captures at entry.
+            private double ContextualScoreAdj(SymCtx S, SetupCandidate c, double preScore)
+            {
+                if (!InpStatsCtxEnable) return 0.0;
+                int samples = 0;
+                int liqCls = SetupLiqClass(S, c);
+                double qScore = (c.pre_adj_score > 0.0) ? c.pre_adj_score : preScore;
+                int qBand = (int)MqlMath.Clamp(MqlMath.MathFloor(qScore / 25.0), 0, 3);
+                int rrBand = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0, 3) : -1;
+                int symIdx = (S.selfIdx >= 0) ? S.selfIdx : -1;
+                double e = 0.0;
+                if (InpStatsRichOn)
+                    e = RichCtxExpectancy(c.arch, S.regime, (int)g_sessQuality, c.dir,
+                                          liqCls, qBand, rrBand, symIdx, ref samples);
+                else
+                    e = ContextualExpectancy(c.arch, S.regime, (int)g_sessQuality, c.dir, ref samples);
+                if (samples < ElsConstants.CTXSTAT_MIN_GLOB) return 0.0;
+                return MqlMath.Clamp(e * 12.0, -ElsConstants.CTX_SCORE_CAP, ElsConstants.CTX_SCORE_CAP);
+            }
+
+            // MQL5:22594. Recent-expectancy ring push (close path D7 calls it).
+            private void PushRecentR(double R)
+            {
+                g_recentR[g_recentRIdx] = R;
+                g_recentRIdx = (g_recentRIdx + 1) % ElsConstants.RECENT_R_RING;
+                if (g_recentRCnt < ElsConstants.RECENT_R_RING) g_recentRCnt++;
+            }
+
+            // MQL5:22601. AGGRESSIVE / BALANCED / DEFENSIVE posture from drawdown
+            // pressure, consecutive losses and the recent-R ring. Implements the
+            // PassEngine UpdateOperatingMode seam (MQL5:15853, 1 Hz).
+            partial void UpdateOperatingMode()
+            {
+                int mode = (int)ENUM_OP_MODE.OPMODE_BALANCED;
+                string why = "balanced";
+
+                double ddPct = 0.0;
+                if (g_dayStartEquity > 0.0)
+                    ddPct = 100.0 * (g_dayStartEquity - g_equity) / g_dayStartEquity;
+                double sumR = 0.0;
+                for (int k = 0; k < g_recentRCnt; k++) sumR += g_recentR[k];
+                int nR = g_recentRCnt;
+                int maxCl = (InpMaxConsecLosses > 0) ? InpMaxConsecLosses : 99;
+
+                if (ddPct >= InpMaxDailyLossPct * 0.5 || g_consecLosses >= MqlMath.MathMax(2, maxCl - 1))
+                {
+                    mode = (int)ENUM_OP_MODE.OPMODE_DEFENSIVE;
+                    why = MqlString.StringFormat("dd {0}% / consec {1}", MqlString.DoubleToString(ddPct, 1), g_consecLosses);
+                }
+                else if (nR >= 20 && sumR >= ElsConstants.OPMODE_EXP_HOT && ddPct < InpMaxDailyLossPct * 0.25)
+                {
+                    mode = (int)ENUM_OP_MODE.OPMODE_AGGRESSIVE;
+                    why = MqlString.StringFormat("recent +{0}R / {1} trades", MqlString.DoubleToString(sumR, 1), nR);
+                }
+                else if (nR >= 20 && sumR <= ElsConstants.OPMODE_EXP_COLD)
+                {
+                    mode = (int)ENUM_OP_MODE.OPMODE_DEFENSIVE;
+                    why = MqlString.StringFormat("recent {0}R / {1} trades", MqlString.DoubleToString(sumR, 1), nR);
+                }
+
+                if (!InpOpModeEnable)
+                {
+                    g_opMode = (int)InpOpModeFixed;
+                    g_opModeWhy = "fixed";
+                    return;
+                }
+                if (mode != g_opMode)
+                {
+                    g_opMode = mode;
+                    g_opModeWhy = why;
+                    g_opModeStamp = TimeCurrent();
+                    DiagLog(ElsConstants.DIAG_SYS, "-", "operating mode -> " + OpModeToString(mode) +
+                        " (" + why + ")");
+                }
+            }
+
+            // MQL5:27960. Portfolio-wide threshold auto-tuner (NEW-J fix): hard
+            // bounds +/- InpTuneMaxAdj, moves in BOTH directions, rollback when a
+            // loosening hurts measured expectancy. Close path (D7) calls it.
+            private void AutoTuneOnClose(ENUM_ARCHETYPE arch, double R)
+            {
+                int a = (int)arch;
+                if (a <= 0 || a >= (int)ENUM_ARCHETYPE.ARCH_COUNT) return;
+                g_arch[a].trades++;
+                if (R > 0.0) g_arch[a].wins++;
+                g_arch[a].sum_R += R;
+
+                if (!InpAutoTuneEnabled || InpThresholdMode != ENUM_THR_MODE.THR_ADAPTIVE) return;
+                if (g_arch[a].trades < InpTuneMinSample) return;
+                if (g_arch[a].trades - g_arch[a].last_adj_trades < InpTuneCooldown) return;
+
+                double exp = g_arch[a].sum_R / (double)MqlMath.MathMax(1, g_arch[a].trades);
+                double adj = g_arch[a].thr_adj;
+
+                if (exp < -0.05 && adj < InpTuneMaxAdj)
+                {
+                    g_arch[a].thr_adj = MqlMath.MathMin(adj + 2.0, InpTuneMaxAdj);
+                    g_arch[a].last_adj_trades = g_arch[a].trades;
+                    g_arch[a].prev_exp = exp;
+                    _log.Print("ELS3 TUNER: " + ArchetypeToString(arch) + " expectancy " + MqlString.DoubleToString(exp, 2) +
+                        "R - threshold adj +2 -> " + MqlString.DoubleToString(g_arch[a].thr_adj, 1));
+                }
+                else if (exp > 0.20 && adj > -InpTuneMaxAdj)
+                {
+                    g_arch[a].thr_adj = MqlMath.MathMax(adj - 2.0, -InpTuneMaxAdj);
+                    g_arch[a].last_adj_trades = g_arch[a].trades;
+                    g_arch[a].prev_exp = exp;
+                    _log.Print("ELS3 TUNER: " + ArchetypeToString(arch) + " expectancy " + MqlString.DoubleToString(exp, 2) +
+                        "R - threshold adj -2 -> " + MqlString.DoubleToString(g_arch[a].thr_adj, 1));
+                }
+                else if (adj < 0.0 && exp < g_arch[a].prev_exp - 0.15)
+                {
+                    g_arch[a].thr_adj = MqlMath.MathMin(0.0, adj + 2.0);
+                    g_arch[a].last_adj_trades = g_arch[a].trades;
+                    _log.Print("ELS3 TUNER: " + ArchetypeToString(arch) +
+                        " rollback - threshold adj -> " + MqlString.DoubleToString(g_arch[a].thr_adj, 1));
+                }
+
+                double sum = 0.0; int n = 0;
+                for (int k = 1; k < (int)ENUM_ARCHETYPE.ARCH_COUNT; k++)
+                    if (g_arch[k].trades > 0) { sum += g_arch[k].thr_adj; n++; }
+                g_thresholdNow = MqlMath.Clamp(InpBaseScore + (n > 0 ? sum / n : 0.0),
+                                               InpThresholdMin, InpThresholdMax);
+            }
+
+            // MQL5:33450. v4.42 [FIX-3]: learned temporal offset - per-class
+            // hour-of-day and day-of-week realized expectancy (shrunk toward the
+            // class mean, dead-zoned, asymmetrically capped).
+            private double TemporalGovOffset(SymCtx S)
+            {
+                if (!InpTGovEnable) return 0.0;
+                int cls = (int)S.cls;
+                if (cls < 0) cls = 0;
+                if (cls > 4) cls = 4;
+                MqlDateTimeParts gdt = MqlTime.TimeToStruct(TimeCurrent().AddSeconds(g_gmtOffset));
+                double off = 0.0;
+
+                int hour = gdt.Hour;
+                if (hour >= 0 && hour < 24)
+                {
+                    double classN = 0.0, classSR = 0.0;
+                    for (int h = 0; h < 24; h++)
+                    {
+                        classN += g_tgH[cls * 24 + h].n;
+                        classSR += g_tgH[cls * 24 + h].sumR;
+                    }
+                    double prior = (classN >= 24.0) ? classSR / classN : 0.0;
+                    double n = g_tgH[cls * 24 + hour].n;
+                    if (n >= (double)InpHGovMinSamples)
+                    {
+                        double expR = (g_tgH[cls * 24 + hour].sumR + 12.0 * prior) / (n + 12.0);
+                        if (MqlMath.MathAbs(expR) >= 0.05)
+                            off += -MqlMath.Clamp(expR * InpHGovGain, -InpHGovLoosen, InpHGovTighten);
+                    }
+                }
+
+                int dw = gdt.DayOfWeek;                      // 0=Sun..6=Sat
+                if (dw >= 1 && dw <= 5)
+                {
+                    int dowI = dw - 1;
+                    double classN = 0.0, classSR = 0.0;
+                    for (int d2 = 0; d2 < 5; d2++)
+                    {
+                        classN += g_tgD[cls * 5 + d2].n;
+                        classSR += g_tgD[cls * 5 + d2].sumR;
+                    }
+                    double prior = (classN >= 20.0) ? classSR / classN : 0.0;
+                    double n = g_tgD[cls * 5 + dowI].n;
+                    if (n >= (double)InpDowGovMinSamples)
+                    {
+                        double expR = (g_tgD[cls * 5 + dowI].sumR + 12.0 * prior) / (n + 12.0);
+                        if (MqlMath.MathAbs(expR) >= 0.05)
+                            off += -MqlMath.Clamp(expR * InpDowGovGain, -InpDowGovLoosen, InpDowGovTighten);
+                    }
+                }
+                return off;
+            }
+        }
+
     // ---- Engines/D3Init.cs ----
         public partial class EliteLiquidityScalperProV3 : Robot
         {
@@ -4435,6 +4799,1193 @@ namespace EliteLiquidityScalper
             // D10/D11) - the seam exists so the call chain stays complete.
             partial void ModuleDeinitD3()
             {
+            }
+        }
+
+    // ---- Engines/D4State.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // ---- D4a globals (MQL5 g_*) ----
+            private StatsCounters g_st = new StatsCounters();   // MQL5:5329 funnel counters
+            private ArchStat[] g_arch;                          // MQL5:5307 per-archetype learning
+            private double g_thresholdNow = 70.0;               // MQL5:5308 adaptive global threshold
+            private CtxStatNode[] g_ctxStats;                   // MQL5:5341 legacy pooled nodes
+            private int g_ctxStatCount = 0;
+            private RichCtxStatNode[] g_rich;                   // MQL5:5354 rich leaves
+            private int g_richCount = 0;
+            private double[] g_recentR;                         // MQL5:5343 closed-trade R ring
+            private int g_recentRIdx = 0;
+            private int g_recentRCnt = 0;
+            private int g_opMode;                               // MQL5:5346 ENUM_OP_MODE
+            private string g_opModeWhy = "init";                // MQL5:5347
+            private DateTime g_opModeStamp;                     // MQL5:5348
+            private int[] g_sessTrades;                         // MQL5:5337 per-session-quality closes
+            private double[] g_sessSumR;                        // MQL5:5338 per-session-quality sumR
+            private int g_probationLeft = 0;                    // MQL5:4926 post-pause probation entries
+            private int[] g_symProbation;                       // MQL5:4929 per-symbol probation
+            private int[,,] g_acFn;                             // MQL5:8529 opportunity funnel
+            private int[,] g_acRej;                             // MQL5:8530 reject counters
+            private int[,,] g_acNear;                           // MQL5:8531 near-miss counters
+            private FVGRShadowRec[] g_fvgrSh;                   // MQL5:11468 FVG-R shadow ring
+            private int g_fvgrShN = 0;
+            private int g_fvgrShIdx = 0;
+            private int g_fvgrShDone = 0;
+            private int g_fvgrShWin = 0;
+            private double g_fvgrShR = 0.0;
+            private bool g_fvgrLive = false;
+            private int g_fvgrLiveN = 0;
+            private int g_fvgrLiveW = 0;
+            private double g_fvgrLiveR = 0.0;
+            private int g_fvgrShDoneF = 0;                      // MQL5:11305 first-touch route
+            private int g_fvgrShWinF = 0;
+            private int g_fvgrShDoneR = 0;                      // MQL5:11307 retest route
+            private int g_fvgrShWinR = 0;
+            private TGNode[] g_tgH;                             // MQL5:33443 class x GMT hour
+            private TGNode[] g_tgD;                             // MQL5:33444 class x weekday
+            private double[] g_symRRFloorV68;                   // MQL5:11361 per-symbol RR floor (0 = none)
+            private int g_symRRFloorN = 0;
+            private int g_telemH = MqlDefs.INVALID_HANDLE;      // MQL5:5317 telemetry handle
+            private int g_telemRows = 0;
+            private StreamWriter g_telemW = null;               // cTrader: the open CSV stream
+            private int g_awRRReliefArm = 0;                    // MQL5:11316 RR-relief arm passes
+            private int g_awSweepBandArm = 0;                   // MQL5:11395 sweep-band arm passes
+            private int g_awHiBandArm = 0;                      // MQL5:11355 high-score-band arm passes
+            private int g_fpScoreAligned = 0;                   // MQL5:7011 footprint score participation
+            private int g_fpScoreOpposed = 0;
+            private int g_fpScoreNeutral = 0;
+            private int g_fpZoneReactN = 0;                     // MQL5:7012 footprint reaction bonuses
+            private int g_swpSoftQ = 0;                         // MQL5:11310 soft-quality sweep arms
+            // Portfolio drivers (D8 owns the writers; default 0 = neutral posture).
+            private double g_equity = 0.0;                      // MQL5:4850 live equity snapshot
+            private double g_dayStartEquity = 0.0;              // MQL5:4844 day-start equity
+            private int g_consecLosses = 0;                     // MQL5:4846 consecutive losses
+
+            // MQL5:15072 + D4-owned OnInit slice. Runs after ModuleInitD2, so the
+            // universe exists for V68ParseInit (MQL5: "must run AFTER BuildUniverse").
+            partial void ModuleInitD4()
+            {
+                g_arch = new ArchStat[ElsConstants.ARCH_COUNT];
+                for (int i = 0; i < g_arch.Length; i++) g_arch[i] = new ArchStat();
+                g_ctxStats = new CtxStatNode[ElsConstants.CTXSTAT_NODES];
+                for (int i = 0; i < g_ctxStats.Length; i++) g_ctxStats[i] = new CtxStatNode();
+                g_rich = new RichCtxStatNode[ElsConstants.CTX_RICH_NODES];
+                for (int i = 0; i < g_rich.Length; i++) g_rich[i] = new RichCtxStatNode();
+                g_recentR = new double[ElsConstants.RECENT_R_RING];
+                g_opMode = (int)ENUM_OP_MODE.OPMODE_BALANCED;
+                g_opModeWhy = "init";
+                g_opModeStamp = Unix0;
+                g_sessTrades = new int[4];
+                g_sessSumR = new double[4];
+                g_symProbation = new int[ElsConstants.MAX_SYMBOLS];
+                g_acFn = new int[ElsConstants.MAX_SYMBOLS, 9, ElsConstants.AC_FN_N];
+                g_acRej = new int[ElsConstants.MAX_SYMBOLS, (int)ENUM_REJECT.REJ_COUNT];
+                g_acNear = new int[ElsConstants.MAX_SYMBOLS, 9, ElsConstants.AC_NR_N];
+                g_fvgrSh = new FVGRShadowRec[48];
+                for (int i = 0; i < g_fvgrSh.Length; i++) g_fvgrSh[i] = new FVGRShadowRec();
+                g_tgH = new TGNode[ElsConstants.TG_H_N];
+                for (int i = 0; i < g_tgH.Length; i++) g_tgH[i] = new TGNode();
+                g_tgD = new TGNode[ElsConstants.TG_D_N];
+                for (int i = 0; i < g_tgD.Length; i++) g_tgD[i] = new TGNode();
+                g_symRRFloorV68 = new double[ElsConstants.MAX_SYMBOLS];
+
+                g_thresholdNow = MqlMath.Clamp(InpBaseScore, InpThresholdMin, InpThresholdMax);
+                V68ParseInit();
+                if (!SMC15_Init())
+                {
+                    _log.Print("ELS3 FATAL: SMC15 preflight FAILED - doctrine force-disabled.");
+                    InpSMC15_Enable = false;
+                }
+                TelemetryOpen();
+            }
+
+            partial void ModuleDeinitD4()
+            {
+                try { if (g_telemW != null) { g_telemW.Flush(); g_telemW.Close(); g_telemW = null; } }
+                catch { /* teardown is best-effort */ }
+                g_telemH = MqlDefs.INVALID_HANDLE;
+            }
+
+            // MQL5:8643. Opportunity-funnel stage counter (typed, bounded).
+            private void AC_Funnel(int si, int arch, int stage)
+            {
+                if (!InpACEnable) return;
+                if (si < 0 || si >= ElsConstants.MAX_SYMBOLS || arch < 0 || arch > 8 || stage < 0 || stage >= ElsConstants.AC_FN_N) return;
+                g_acFn[si, arch, stage]++;
+            }
+
+            // MQL5:8649-8652.
+            private void AC_FnRaw(int si, int arch) { AC_Funnel(si, arch, ElsConstants.AC_FN_RAW); }
+            private void AC_FnQual(int si, int arch) { AC_Funnel(si, arch, ElsConstants.AC_FN_QUAL); }
+            private void AC_FnArmed(int si, int arch) { AC_Funnel(si, arch, ElsConstants.AC_FN_ARMED); }
+            private void AC_FnTrig(int si, int arch) { AC_Funnel(si, arch, ElsConstants.AC_FN_TRIG); }
+
+            // MQL5:8654.
+            private void AC_RejectCnt(int si, int arch, ENUM_REJECT rc)
+            {
+                if (!InpACEnable) return;
+                if (si < 0 || si >= ElsConstants.MAX_SYMBOLS || (int)rc < 0 || (int)rc >= (int)ENUM_REJECT.REJ_COUNT) return;
+                g_acRej[si, (int)rc]++;
+            }
+
+            // MQL5:8661. Typed near-miss telemetry for every detector gate.
+            private void AC_Near(int si, int arch, int code)
+            {
+                if (!InpACEnable) return;
+                if (si < 0 || si >= ElsConstants.MAX_SYMBOLS || arch < 0 || arch > 8 || code < 0 || code >= ElsConstants.AC_NR_N) return;
+                g_acNear[si, arch, code]++;
+            }
+
+            // MQL5:10436. FVG-R SHADOW routing: the archetype bled -7.16R on 24
+            // fills while its near-miss profile showed adverse selection; it now
+            // trades in SHADOW (would-be entries resolved against their own
+            // stops/targets) and must EARN live routing back via measured shadow
+            // WR - fully reversible, never a permanent ban.
+            private void FVGROnShadow(SymCtx S, SetupCandidate c, int dir)
+            {
+                int slot = g_fvgrShIdx;
+                g_fvgrShIdx = (g_fvgrShIdx + 1) % 48;
+                if (g_fvgrShN < 48) g_fvgrShN++;
+                g_fvgrSh[slot].symIdx = S.selfIdx;
+                g_fvgrSh[slot].dir = dir;
+                g_fvgrSh[slot].route = c.route;
+                g_fvgrSh[slot].entry = (dir > 0) ? S.tick.Ask : S.tick.Bid;
+                g_fvgrSh[slot].sl = c.sl_struct;
+                g_fvgrSh[slot].tp = c.tp2_target;
+                g_fvgrSh[slot].t = TimeCurrent();
+                g_fvgrSh[slot].state = 0;
+                g_fvgrSh[slot].R = 0.0;
+                if (InpVerboseLogs)
+                    DiagLog(ElsConstants.DIAG_INFO, S.sym, MqlString.StringFormat(
+                        "FVG-R SHADOW open {0} @ {1} (live routing suspended pending proof)",
+                        (dir > 0 ? "BUY" : "SELL"), PriceToStr(S, g_fvgrSh[slot].entry)));
+            }
+
+            // MQL5:10458. Implements the PassEngine FVGRTick seam; called from
+            // PortfolioPass (MQL5:15848).
+            partial void FVGRTick()
+            {
+                if (!InpFVGRShadowRoute || g_fvgrShN == 0) return;
+                DateTime now = TimeCurrent();
+                for (int k = 0; k < g_fvgrShN; k++)
+                {
+                    if (g_fvgrSh[k].state != 0) continue;
+                    int si = g_fvgrSh[k].symIdx;
+                    if (si < 0 || si >= ElsConstants.MAX_SYMBOLS || si >= g_symCount) { g_fvgrSh[k].state = 1; continue; }
+                    double bid = g_ctx[si].tick.Bid, ask = g_ctx[si].tick.Ask;
+                    if (bid <= 0.0 || ask <= 0.0) continue;
+                    double risk = MqlMath.MathAbs(g_fvgrSh[k].entry - g_fvgrSh[k].sl);
+                    if (risk <= 0.0) { g_fvgrSh[k].state = 1; continue; }
+                    bool tpHit = (g_fvgrSh[k].dir > 0) ? (bid >= g_fvgrSh[k].tp) : (ask <= g_fvgrSh[k].tp);
+                    bool slHit = (g_fvgrSh[k].dir > 0) ? (bid <= g_fvgrSh[k].sl) : (ask >= g_fvgrSh[k].sl);
+                    double R = 0.0; int outcome = 0;
+                    if (tpHit) { R = MqlMath.MathAbs(g_fvgrSh[k].tp - g_fvgrSh[k].entry) / risk; outcome = 1; }
+                    else if (slHit) { R = -1.0; outcome = -1; }
+                    else if ((now - g_fvgrSh[k].t).TotalSeconds >= (long)InpFVGRShadowTTLMin * 60)
+                    {
+                        double px = (g_fvgrSh[k].dir > 0) ? bid : ask;
+                        R = ((g_fvgrSh[k].dir > 0) ? (px - g_fvgrSh[k].entry) : (g_fvgrSh[k].entry - px)) / risk;
+                        outcome = (R > 0.0) ? 1 : ((R < 0.0) ? -1 : 0);
+                    }
+                    else continue;
+                    g_fvgrSh[k].state = 1;
+                    g_fvgrSh[k].R = R;
+                    g_fvgrShDone++;
+                    if (g_fvgrSh[k].route == ElsConstants.AC_RT_FAST) { g_fvgrShDoneF++; if (outcome == 1) g_fvgrShWinF++; }
+                    else { g_fvgrShDoneR++; if (outcome == 1) g_fvgrShWinR++; }
+                    if (outcome == 1) g_fvgrShWin++;
+                    g_fvgrShR += R;
+                    if (!g_fvgrLive && g_fvgrShDone >= InpFVGRShadowMinN)
+                    {
+                        double wr = 100.0 * g_fvgrShWin / (double)MqlMath.MathMax(1, g_fvgrShDone);
+                        double avgR = g_fvgrShR / (double)MqlMath.MathMax(1, g_fvgrShDone);
+                        if (wr >= InpFVGRShadowWR && avgR >= InpFVGRShadowAvgR)
+                        {
+                            g_fvgrLive = true; g_fvgrLiveN = 0; g_fvgrLiveW = 0; g_fvgrLiveR = 0.0;
+                            DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat(
+                                "FVG_RETEST shadow GRADUATED to live (n={0} wr={1}% avgR={2}) - trades at {3}x until WR>=55%",
+                                g_fvgrShDone, MqlString.DoubleToString(wr, 0), MqlString.DoubleToString(avgR, 2),
+                                MqlString.DoubleToString(InpFVGRGradSizeX, 2)));
+                        }
+                    }
+                }
+            }
+
+            // MQL5:10116. The effective RR floor for a symbol - the per-symbol
+            // override map or the global InpMinRRFloor when the symbol is not
+            // listed. With the shipped default this ALWAYS returns InpMinRRFloor.
+            private double RRFloorForIdx(int si)
+            {
+                if (si < 0 || si >= ElsConstants.MAX_SYMBOLS)
+                    return InpMinRRFloor;
+                return (g_symRRFloorV68[si] > 0.0 ? g_symRRFloorV68[si] : InpMinRRFloor);
+            }
+
+            // MQL5:10128.
+            private double RRFloorFor(SymCtx S)
+            {
+                return RRFloorForIdx(S.selfIdx);
+            }
+
+            // MQL5:10133. Parse "SYM=RR,SYM=RR" into per-symbol floor overrides.
+            // Exact g_ctx symbol match (broker suffix included), inert rules
+            // journalled, values sanity-bounded. Runs AFTER BuildUniverse.
+            private void V68ParseInit()
+            {
+                g_symRRFloorN = 0;
+                for (int i = 0; i < ElsConstants.MAX_SYMBOLS; i++)
+                    g_symRRFloorV68[i] = 0.0;
+                string spec = InpSymRRFloorV68;
+                spec = MqlString.StringTrimLeft(spec); spec = MqlString.StringTrimRight(spec);
+                if (MqlString.StringLen(spec) == 0)
+                    return;
+                List<string> parts = new List<string>();
+                int n = MqlString.StringSplit(spec, (ushort)',', parts);
+                for (int k = 0; k < n; k++)
+                {
+                    string tok = parts[k];
+                    tok = MqlString.StringTrimLeft(tok); tok = MqlString.StringTrimRight(tok);
+                    if (MqlString.StringLen(tok) == 0) continue;
+                    int ePos = MqlString.StringFind(tok, "=");
+                    if (ePos <= 0)
+                    {
+                        DiagLog(ElsConstants.DIAG_SYS, "-", "v4.68 symRRFloor: token '" + tok +
+                            "' malformed (use SYM=RR, e.g. AUDUSDm=1.55) - ignored");
+                        continue;
+                    }
+                    string symV = MqlString.StringSubstr(tok, 0, ePos);
+                    string rrS = MqlString.StringSubstr(tok, ePos + 1);
+                    double rrV = MqlString.StringToDouble(rrS);
+                    if (rrV <= 0.5 || rrV >= 10.0)
+                    {
+                        DiagLog(ElsConstants.DIAG_SYS, "-", "v4.68 symRRFloor: value '" + rrS +
+                            "' outside (0.5, 10.0) - ignored");
+                        continue;
+                    }
+                    int si = -1;
+                    for (int i = 0; i < g_symCount && i < ElsConstants.MAX_SYMBOLS; i++)
+                        if (g_ctx[i].sym == symV) { si = i; break; }
+                    if (si < 0)
+                    {
+                        DiagLog(ElsConstants.DIAG_SYS, "-", "v4.68 symRRFloor: symbol '" + symV +
+                            "' not scanned - rule inert (add it to the core lists or drop the rule)");
+                        continue;
+                    }
+                    g_symRRFloorV68[si] = rrV;
+                    g_symRRFloorN++;
+                    DiagLog(ElsConstants.DIAG_SYS, g_ctx[si].sym, MqlString.StringFormat(
+                        "v4.68 symRRFloor override armed: admission floor {0} for this symbol (global {1})",
+                        MqlString.DoubleToString(rrV, 2), MqlString.DoubleToString(InpMinRRFloor, 2)));
+                }
+            }
+
+            // MQL5:28116. SECTION 43: TELEMETRY. One row per detected candidate +
+            // one row per terminal state, portfolio-wide file with a SYMBOL column.
+            private void TelemetryOpen()
+            {
+                if (!InpTelemetryEnabled) return;
+                try
+                {
+                    string fn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                        "ELS3_telemetry.csv");
+                    bool exists = File.Exists(fn);
+                    g_telemW = new StreamWriter(fn, true, System.Text.Encoding.ASCII);
+                    g_telemH = 1;
+                    if (!exists || new FileInfo(fn).Length == 0)
+                        g_telemW.WriteLine(string.Join(";", new string[] {
+                            "time", "symbol", "arch", "dir", "tier", "score", "thr", "rr",
+                            "session", "regime", "htf", "volratio", "spread", "atr",
+                            "mkt_regime", "mtf_align", "op_mode", "env_mod", "chain_len",
+                            "f_sweep", "f_disp", "f_struct", "f_fvg", "f_ob", "f_htf",
+                            "f_sess", "f_vol", "f_spr",
+                            "liq_pools", "liq_above_q", "liq_below_q", "target_pool_id", "target_quality",
+                            "decision", "reason", "note" }));
+                    g_telemW.Flush();
+                }
+                catch (Exception ex)
+                {
+                    g_telemH = MqlDefs.INVALID_HANDLE;
+                    _log.Print("ELS3 TELEMETRY: FileOpen failed, error=" + ex.Message);
+                }
+            }
+
+            // MQL5:28137.
+            private void TelemetryRow(SymCtx S, SetupCandidate c, double thr,
+                string decision, string reason)
+            {
+                if (!InpTelemetryEnabled || g_telemH == MqlDefs.INVALID_HANDLE || g_telemW == null) return;
+                g_telemW.WriteLine(string.Join(";", new string[] {
+                    MqlTime.TimeToString(TimeCurrent(), MqlTimeFmt.TIME_DATE | MqlTimeFmt.TIME_SECONDS),
+                    S.sym,
+                    ArchetypeToString(c.arch),
+                    (c.dir > 0) ? "BUY" : "SELL",
+                    TierToString(c.tier),
+                    MqlString.DoubleToString(c.score, 1),
+                    MqlString.DoubleToString(thr, 1),
+                    MqlString.DoubleToString(c.rr, 2),
+                    SessionToString(g_sessQuality),
+                    VolumeRegimeToString(S.volRegime),
+                    BiasToString(S.htfBias),
+                    MqlString.DoubleToString(S.volRatio, 2),
+                    MqlString.DoubleToString(S.spreadPts, 0),
+                    MqlString.DoubleToString(S.atr, S.digits),
+                    RegimeToString(S.regime) + (S.regimePending ? "(T)" : ""),
+                    MqlString.DoubleToString(S.mtfAlign, 0),
+                    OpModeToString(g_opMode),
+                    MqlString.DoubleToString((c.env_mod > 0.0) ? c.env_mod : 1.0, 2),
+                    MqlString.IntegerToString(c.chain_len),
+                    MqlString.DoubleToString(c.factors.sweep, 1),
+                    MqlString.DoubleToString(c.factors.displacement, 1),
+                    MqlString.DoubleToString(c.factors.structure, 1),
+                    MqlString.DoubleToString(c.factors.fvg, 1),
+                    MqlString.DoubleToString(c.factors.ob, 1),
+                    MqlString.DoubleToString(c.factors.htf, 1),
+                    MqlString.DoubleToString(c.factors.session, 1),
+                    MqlString.DoubleToString(c.factors.volume, 1),
+                    MqlString.DoubleToString(c.factors.spread, 1),
+                    MqlString.IntegerToString(S.liqCount),
+                    MqlString.DoubleToString(S.liqAboveQ, 2),
+                    MqlString.DoubleToString(S.liqBelowQ, 2),
+                    MqlString.IntegerToString(S.liqLastTgtId),
+                    MqlString.DoubleToString(S.liqLastTgtQual, 1),
+                    decision, reason, c.note }));
+                g_telemRows++;
+            }
+
+            // MQL5:28179.
+            private void TelemetryDetected(SymCtx S, SetupCandidate c, double thr)
+            {
+                TelemetryRow(S, c, thr, "DETECTED", "-");
+            }
+
+            // MQL5:28184.
+            private void TelemetryFinal(SymCtx S, SetupCandidate c, string decision, ENUM_REJECT code)
+            {
+                // An expired candidate that had been transiently blocked reports the
+                // LAST blocking reason - that is the diagnostic answer to "why no trade".
+                ENUM_REJECT rc = code;
+                if (code == ENUM_REJECT.REJ_EXPIRED && c.attempts > 0 && c.reject_code != ENUM_REJECT.REJ_NONE)
+                    rc = c.reject_code;
+                TelemetryRow(S, c, RequiredThreshold(c.arch, S), decision, RejectToString(rc));
+            }
+        }
+
+    // ---- Engines/DetectEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:22973. 1. Liquidity sweep reversal (v3.18 quality-gated).
+            private bool DetectSweepReversal(SymCtx S, int dir, DateTime now, SetupCandidate c)
+            {
+                if (S.m1.Count < 3) return false;
+                int siSr = S.selfIdx;
+                MarketEvent sw;
+                if (!FindEvent(S, dir > 0 ? ENUM_EVENT_TYPE.EV_SWEEP_SSL : ENUM_EVENT_TYPE.EV_SWEEP_BSL, dir, now, InpSweepValidBars, out sw))
+                { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPNOEVT); return false; }
+
+                // v4.0 [M3]: sweep -> reclaim classification (WAIT semantics on
+                // AMBIGUOUS; fail-open when no track exists yet).
+                SweepClassOut scl = new SweepClassOut();
+                scl.cls = (int)ENUM_SWEEP_CLASS.SWCLS_NONE; scl.revP = 0.0; scl.accP = 0.0;
+                if (InpSweepFSMEnable && SweepClassify(S, dir, scl))
+                {
+                    if (scl.cls == (int)ENUM_SWEEP_CLASS.SWCLS_BREAKOUT)
+                    {
+                        S.lastReject = ENUM_REJECT.REJ_STRUCTURE;
+                        S.lastRejectTime = TimeCurrent();
+                        AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPCLS);
+                        return false;
+                    }
+                    if (scl.cls == (int)ENUM_SWEEP_CLASS.SWCLS_AMBIGUOUS) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPCLS); return false; }
+                }
+
+                if (InpSweepRequireKZ && g_sessQuality != ENUM_SESSION_QUALITY.SESSION_CORE) return false;
+
+                if (sw.strength < InpSweepMinWickATR) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPMAG); return false; }
+                if (sw.strength > InpSweepMaxDepthATR) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPMAG); return false; }
+
+                double pierce = MqlMath.MathAbs(sw.aux - sw.level);
+                if (pierce > 0.0)
+                {
+                    double curClose = (S.m1.Count > 1) ? S.m1[1].Close : 0.0;
+                    if (curClose > 0.0)
+                    {
+                        double reclaimPct = 100.0 * ((sw.dir > 0) ? (curClose - sw.aux) / pierce
+                                                                  : (sw.aux - curClose) / pierce);
+                        if (reclaimPct < InpSweepCloseBackPct) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPCB); return false; }
+                    }
+                }
+
+                if (InpSweepRequireSignif && !SweepIsSignificant(S, sw, CandATR(S)))
+                { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPSIG); return false; }
+
+                // v4.30 [P0-B]: AUTHORITATIVE sweep quality (FSM track owns the
+                // event; legacy engine only as the no-track fail-safe).
+                int trIdx = -1;
+                for (int sq = 0; sq < S.swTrackCount; sq++)
+                    if (S.swTrack[sq].tSweep == sw.time &&
+                        MqlMath.MathAbs(S.swTrack[sq].level - sw.level) <= S.point)
+                    { trIdx = sq; break; }
+                double swQ;
+                if (trIdx >= 0 && InpSweepFSMEnable)
+                    swQ = SweepTrackQuality(S, S.swTrack[trIdx]);
+                else
+                    swQ = SweepQualityScore(S, sw);
+                // v4.57 [USER-G]: moderate-quality sweeps are PRICED, not rejected.
+                bool swSoftQ = false;
+                if (swQ < InpSweepQualityFloor)
+                {
+                    if (InpSweepSoftQ && swQ >= InpSweepQualityFloor - InpSweepSoftQBand)
+                        swSoftQ = true;
+                    else { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPQ); return false; }
+                }
+
+                if (!SweepDisplacementConfirmed(S, sw, dir)) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPDISP); return false; }
+
+                MarketEvent dp, ch;
+                if (!FindEvent(S, dir > 0 ? ENUM_EVENT_TYPE.EV_DISP_UP : ENUM_EVENT_TYPE.EV_DISP_DN, dir, now, 8, out dp)) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPDISP); return false; }
+                if (dp.time < sw.time) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPDISP); return false; }
+                if (AgeBars(sw.time, dp.time) > 6) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPDISP); return false; }
+
+                bool has_choch = FindEvent(S, dir > 0 ? ENUM_EVENT_TYPE.EV_CHOCH_UP : ENUM_EVENT_TYPE.EV_CHOCH_DN, dir, now, 10, out ch);
+                ZoneObject z;
+                bool has_zone = false;
+                ENUM_ZONE_TYPE zt = ENUM_ZONE_TYPE.ZONE_FVG;
+                if (GetZone(S, ENUM_ZONE_TYPE.ZONE_FVG, dir, InpFVGExpiryBars, now, out z)) { has_zone = true; zt = ENUM_ZONE_TYPE.ZONE_FVG; }
+                else if (GetZone(S, ENUM_ZONE_TYPE.ZONE_OB, dir, InpOBExpiryBars, now, out z)) { has_zone = true; zt = ENUM_ZONE_TYPE.ZONE_OB; }
+                if (!has_choch && !has_zone) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_SWEEPCONF); return false; }
+
+                InitCandidate(c, ENUM_ARCHETYPE.ARCH_SWEEP_REV, dir);
+                if (swSoftQ) { c.aware_sizeX = InpSweepSoftQX; g_swpSoftQ++; }
+                double atr = CandATR(S);
+                double buf = InpSLBufferATR * atr;
+                c.sl_struct = (dir > 0) ? (sw.aux - buf) : (sw.aux + buf);
+
+                c.chain_id = (int)MqlTime.ToUnix(sw.time);
+                c.sw_class = (InpSweepFSMEnable && scl.cls != (int)ENUM_SWEEP_CLASS.SWCLS_NONE) ? scl.cls : (int)ENUM_SWEEP_CLASS.SWCLS_NONE;
+                c.zone_q = swQ;
+                if (trIdx >= 0)
+                {
+                    c.sweep_id = (ulong)S.swTrack[trIdx].id;
+                    c.pool_id = S.swTrack[trIdx].pool_id;
+                }
+                {
+                    int dIdxSr = DisplacementFindIndex(S, dp.time, dir);
+                    if (dIdxSr >= 0) c.disp_id = S.disps[dIdxSr].disp_id;
+                }
+                if (has_choch)
+                    for (int bk = S.sbreakCount - 1; bk >= 0; bk--)
+                        if (S.sbreak[bk].active && S.sbreak[bk].dir == dir &&
+                            AgeBars(S.sbreak[bk].time, now) <= 12)
+                        { c.break_id = S.sbreak[bk].break_id; break; }
+
+                if (has_zone)
+                {
+                    c.entry_ref = (dir > 0) ? z.z_high : z.z_low;
+                    c.trig = (dir > 0) ? ENUM_TRIG.TRIG_TOUCH_DN : ENUM_TRIG.TRIG_TOUCH_UP;
+                    c.trig_level = c.entry_ref;
+                }
+                else
+                {
+                    c.entry_ref = dp.level;
+                    c.trig = (dir > 0) ? ENUM_TRIG.TRIG_TOUCH_DN : ENUM_TRIG.TRIG_TOUCH_UP;
+                    c.trig_level = dp.level;
+                }
+
+                if (!SetCommonTargets(S, c, false)) { AC_Near(siSr, (int)ENUM_ARCHETYPE.ARCH_SWEEP_REV, ElsConstants.AC_NR_RR); return false; }
+                c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
+                c.note = MqlString.StringFormat("sweep@{0} wick={1} disp={2}ATR q={3}{4}",
+                    PriceToStr(S, sw.level), PriceToStr(S, sw.aux), MqlString.DoubleToString(dp.strength, 1),
+                    MqlString.DoubleToString(swQ, 2), has_zone ? (zt == ENUM_ZONE_TYPE.ZONE_FVG ? " +FVG" : " +OB") : "");
+                return true;
+            }
+
+            // MQL5:23128. 2. FVG retest continuation (v3.18 quality-gated).
+            // Enters only on a CONFIRMED rejection: a RETESTED zone whose ACTIVE
+            // retest happened within the last 2 bars -> market-on-confirmation.
+            private bool DetectFVGRetest(SymCtx S, int dir, DateTime now, SetupCandidate c)
+            {
+                if (S.m1.Count < 3) return false;
+                ZoneObject z = null;
+                int max_age = (int)MqlMath.MathMin(InpFVGExpiryBars, InpFVGMaxAgeBars);
+
+                bool found = false;
+                for (int k = 0; k < S.zoneCount; k++)
+                {
+                    if (S.zones[k].ztype != ENUM_ZONE_TYPE.ZONE_FVG || S.zones[k].dir != dir) continue;
+                    if (S.zones[k].state != ENUM_ZONE_STATE.ZONE_RETESTED) continue;
+                    if (AgeBars(S.zones[k].created, now) > max_age) continue;
+                    if (AgeBars(ActiveRetestTime(S.zones[k]), now) > 2) continue;
+                    if (!found || S.zones[k].created > z.created) { z = S.zones[k]; found = true; }
+                }
+                if (!found) return false;
+
+                double reactS = -1.0;
+                int rt = (ActiveRetestTime(z) > Unix0) ? IBarShift(S, ActiveRetestTime(z), false) : 1;
+                if (InpZoneReactEngine)
+                    reactS = MqlMath.MathMax(ZoneReactionScore(S, z, dir, rt),
+                                             ZoneReactionScore(S, z, dir, 1));
+                else if (InpFVGRequireReaction)
+                {
+                    if (!FVGRetestResponseAt(S, z, dir, rt) && !FVGRetestResponseAt(S, z, dir, 1))
+                        return false;
+                }
+
+                double fvgQ = FVGQualityScore(S, z, dir, reactS);
+                for (int zi = 0; zi < S.zoneCount; zi++)
+                    if (S.zones[zi].id == z.id) { S.zones[zi].quality_score = fvgQ; break; }
+                if (fvgQ < InpFVGQualityFloor) return false;
+
+                if (InpFVGRequireHTFAlign && (int)S.htfBias != (int)ENUM_HTF_BIAS.HTF_NEUTRAL && (int)S.htfBias != dir) return false;
+                if (InpZoneReactEngine && InpFVGRequireReaction && reactS < InpZoneReactMin) return false;
+                if (!FVGFillDepthValid(S, z, dir, fvgQ, reactS)) return false;
+                if ((int)S.structState == (dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BEAR : (int)ENUM_STRUCT_DIR.STRUCT_BULL)) return false;
+
+                InitCandidate(c, ENUM_ARCHETYPE.ARCH_FVG_RETEST, dir);
+                double atr = CandATR(S);
+                double buf = InpSLBufferATR * atr;
+
+                c.src_zone_id = z.id;
+                c.src_zone_high = z.z_high;
+                c.src_zone_low = z.z_low;
+                c.chain_id = (int)MqlTime.ToUnix(z.created);
+                c.zone_q = fvgQ;
+                c.react_score = reactS;
+                c.disp_id = z.origin_disp_id;
+                if (c.disp_id > 0)
+                    for (int dk = 0; dk < S.dispCount; dk++)
+                        if (S.disps[dk].active && S.disps[dk].disp_id == c.disp_id)
+                        {
+                            if (S.disps[dk].assoc_sweep_id > 0)
+                            {
+                                c.sweep_id = S.disps[dk].assoc_sweep_id;
+                                for (int mk = 0; mk < S.swTrackCount; mk++)
+                                    if ((ulong)S.swTrack[mk].id == c.sweep_id)
+                                    { c.pool_id = S.swTrack[mk].pool_id; break; }
+                            }
+                            break;
+                        }
+                for (int bk = 0; bk < S.sbreakCount; bk++)
+                    if (S.sbreak[bk].active && S.sbreak[bk].dir == dir)
+                    {
+                        long dsecB = (long)(S.sbreak[bk].time - z.created).TotalSeconds;
+                        if (dsecB >= -3 * (long)ElsConstants.SECONDS_PER_M1 && dsecB <= 8 * (long)ElsConstants.SECONDS_PER_M1)
+                        { c.break_id = S.sbreak[bk].break_id; break; }
+                    }
+
+                c.entry_ref = S.m1[1].Close;
+                c.trig = ENUM_TRIG.TRIG_MARKET;
+                c.trig_level = c.entry_ref;
+
+                if (fvgQ >= 0.60)
+                    c.sl_struct = (dir > 0) ? (0.5 * (z.z_low + z.z_high) - buf)
+                                            : (0.5 * (z.z_low + z.z_high) + buf);
+                else
+                    c.sl_struct = (dir > 0) ? (z.z_low - buf) : (z.z_high + buf);
+
+                if (!SetCommonTargets(S, c, false)) return false;
+
+                // v3.18 [A4] + v4.20: quality- AND reaction-adaptive TTL.
+                int ttlBars = (int)(InpRetestLifeBars * (0.7 + 0.4 * fvgQ + 0.2 * MqlMath.Clamp(reactS / 100.0, 0.0, 1.0)));
+                c.expires = now.AddSeconds(ttlBars * ElsConstants.SECONDS_PER_M1);
+                c.note = MqlString.StringFormat("FVG[{0},{1}] q={2} react={3} re#{4} age={5}bars",
+                    PriceToStr(S, z.z_low), PriceToStr(S, z.z_high),
+                    MqlString.DoubleToString(fvgQ, 2), MqlString.DoubleToString(reactS, 0),
+                    MqlString.IntegerToString(z.retest_count), MqlString.IntegerToString(AgeBars(z.created, now)));
+                return true;
+            }
+
+            // MQL5:23258. 3. Order-block rejection (v4.20 [P1-7] quality engine).
+            // ONE confirmed-reaction pipeline shared with FVG: retest -> shared
+            // reaction score -> adaptive penetration -> quality floor -> MARKET
+            // entry with quality-adaptive SL and TTL. The v3.18 raw-touch path
+            // (arming a TOUCH trigger on a FRESH OB) is REMOVED.
+            private bool DetectOBRejection(SymCtx S, int dir, DateTime now, SetupCandidate c)
+            {
+                ZoneObject z = null;
+                int max_age = InpOBExpiryBars;
+
+                // newest RETESTED OB inside the confirmation window (a FRESH OB
+                // has no retest reaction to confirm; older retests are stale).
+                bool found = false;
+                for (int k = 0; k < S.zoneCount; k++)
+                {
+                    if (S.zones[k].ztype != ENUM_ZONE_TYPE.ZONE_OB || S.zones[k].dir != dir) continue;
+                    if (S.zones[k].state != ENUM_ZONE_STATE.ZONE_RETESTED) continue;
+                    if (AgeBars(S.zones[k].created, now) > max_age) continue;
+                    if (AgeBars(ActiveRetestTime(S.zones[k]), now) > 2) continue;
+                    if (!found || S.zones[k].created > z.created) { z = S.zones[k]; found = true; }
+                }
+                if (!found) return false;
+
+                // v4.30 [P0-A/#5]: ACTIVE retest bar + reaction-first ordering.
+                double reactS = -1.0;
+                int rt = (ActiveRetestTime(z) > Unix0) ? IBarShift(S, ActiveRetestTime(z), false) : 1;
+                if (InpZoneReactEngine)
+                    reactS = MqlMath.MathMax(ZoneReactionScore(S, z, dir, rt),
+                                             ZoneReactionScore(S, z, dir, 1));
+                else if (InpOBRequireReaction)
+                {
+                    if (!FVGRetestResponseAt(S, z, dir, rt) && !FVGRetestResponseAt(S, z, dir, 1))
+                        return false;
+                }
+
+                double obQ = OBQualityScore(S, z, dir, reactS);
+                for (int zi = 0; zi < S.zoneCount; zi++)
+                    if (S.zones[zi].id == z.id) { S.zones[zi].quality_score = obQ; break; }
+                if (obQ < InpOBQualityFloor) return false;
+
+                // v4.20 [P1-6]: reaction threshold (SAME threshold FVG uses).
+                if (InpZoneReactEngine && InpOBRequireReaction && reactS < InpZoneReactMin) return false;
+                // adaptive penetration window (shared engine, OB quality).
+                if (!FVGFillDepthValid(S, z, dir, obQ, reactS)) return false;
+                // opposed M1 structure: genuine danger condition.
+                if ((int)S.structState == (dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BEAR : (int)ENUM_STRUCT_DIR.STRUCT_BULL)) return false;
+
+                InitCandidate(c, ENUM_ARCHETYPE.ARCH_OB_REJECT, dir);
+                double atr = CandATR(S);
+                double buf = InpSLBufferATR * atr;
+
+                c.src_zone_id = z.id;
+                c.src_zone_high = z.z_high;
+                c.src_zone_low = z.z_low;
+                c.chain_id = (int)MqlTime.ToUnix(z.created);
+                c.zone_q = obQ;
+                c.react_score = reactS;
+                c.disp_id = z.origin_disp_id;
+                // v4.30 [P1-G]: the zone's OWN origin chain is authoritative.
+                if (c.disp_id > 0)
+                    for (int dk = 0; dk < S.dispCount; dk++)
+                        if (S.disps[dk].active && S.disps[dk].disp_id == c.disp_id)
+                        {
+                            if (S.disps[dk].assoc_sweep_id > 0)
+                            {
+                                c.sweep_id = S.disps[dk].assoc_sweep_id;
+                                for (int mk = 0; mk < S.swTrackCount; mk++)
+                                    if ((ulong)S.swTrack[mk].id == c.sweep_id)
+                                    { c.pool_id = S.swTrack[mk].pool_id; break; }
+                            }
+                            break;
+                        }
+                for (int bk = 0; bk < S.sbreakCount; bk++)
+                    if (S.sbreak[bk].active && S.sbreak[bk].dir == dir)
+                    {
+                        long dsecB = (long)(S.sbreak[bk].time - z.created).TotalSeconds;
+                        if (dsecB >= -3 * (long)ElsConstants.SECONDS_PER_M1 && dsecB <= 8 * (long)ElsConstants.SECONDS_PER_M1)
+                        { c.break_id = S.sbreak[bk].break_id; break; }
+                    }
+
+                // market entry AFTER the confirmed rejection - never a touch order.
+                c.entry_ref = S.m1[1].Close;
+                c.trig = ENUM_TRIG.TRIG_MARKET;
+                c.trig_level = c.entry_ref;
+
+                // quality-adaptive SL (mirrors the FVG engine).
+                if (obQ >= 0.60)
+                    c.sl_struct = (dir > 0) ? (0.5 * (z.z_low + z.z_high) - buf)
+                                            : (0.5 * (z.z_low + z.z_high) + buf);
+                else
+                    c.sl_struct = (dir > 0) ? (z.z_low - buf) : (z.z_high + buf);
+
+                if (!SetCommonTargets(S, c, false)) return false;
+
+                // quality- and reaction-adaptive TTL (same formula as FVG).
+                int ttlBars = (int)(InpRetestLifeBars * (0.7 + 0.4 * obQ + 0.2 * MqlMath.Clamp(reactS / 100.0, 0.0, 1.0)));
+                c.expires = now.AddSeconds(ttlBars * ElsConstants.SECONDS_PER_M1);
+                c.note = MqlString.StringFormat("OB[{0},{1}] q={2} react={3} re#{4} confirmed",
+                    PriceToStr(S, z.z_low), PriceToStr(S, z.z_high),
+                    MqlString.DoubleToString(obQ, 2), MqlString.DoubleToString(reactS, 0),
+                    MqlString.IntegerToString(z.retest_count));
+                return true;
+            }
+
+            // MQL5:23378. 4. BOS breakout continuation (v4.30 [P1-F]:
+            // acceptance IS the setup definition). BOS + displacement +
+            // liquidity break + ACCEPTANCE (shared breakout-acceptance engine
+            // or the structure-break registry's own record). A raid the FSM
+            // re-classed as REVERSAL can never produce a breakout candidate.
+            private bool DetectBreakout(SymCtx S, int dir, DateTime now, SetupCandidate c)
+            {
+                MarketEvent bos;
+                MarketEvent dp;
+                if (!FindEvent(S, dir > 0 ? ENUM_EVENT_TYPE.EV_BOS_UP : ENUM_EVENT_TYPE.EV_BOS_DN, dir, now, 10, out bos)) return false;
+                if (!FindEvent(S, dir > 0 ? ENUM_EVENT_TYPE.EV_DISP_UP : ENUM_EVENT_TYPE.EV_DISP_DN, dir, now, 10, out dp)) return false;
+                int apart = (int)MqlMath.MathAbs((double)(((long)MqlTime.ToUnix(dp.time) - (long)MqlTime.ToUnix(bos.time)) / (long)ElsConstants.SECONDS_PER_M1));
+                if (apart > 3) return false;
+                if (S.structState != (dir > 0 ? ENUM_STRUCT_DIR.STRUCT_BULL : ENUM_STRUCT_DIR.STRUCT_BEAR)) return false;
+
+                // ---- v4.30 [P1-F]: ACCEPTANCE EVIDENCE (required, not a bonus) ----
+                ulong brkId = 0, swId = 0, poolId = 0, dispId = 0;
+                int brkCloses = 0;
+                bool brkAccepted = false;
+                double accP = 0.0;
+
+                // displacement registry edge for the breakout leg.
+                {
+                    int diBk = DisplacementFindIndex(S, dp.time, dir);
+                    if (diBk >= 0) dispId = S.disps[diBk].disp_id;
+                }
+                // structure-break registry record for this BOS.
+                for (int bk = 0; bk < S.sbreakCount; bk++)
+                    if (S.sbreak[bk].active && S.sbreak[bk].dir == dir)
+                    {
+                        long dsec = (long)(S.sbreak[bk].time - bos.time).TotalSeconds;
+                        if (dsec >= -3 * (long)ElsConstants.SECONDS_PER_M1 && dsec <= 3 * (long)ElsConstants.SECONDS_PER_M1)
+                        {
+                            brkId = S.sbreak[bk].break_id;
+                            brkCloses = S.sbreak[bk].closes_beyond;
+                            brkAccepted = S.sbreak[bk].accepted;
+                            break;
+                        }
+                    }
+                // sweep FSM: the raid of the liquidity this break consumed
+                // (a bullish break raids BUY-SIDE liquidity above -> track dir = -dir).
+                bool accFSM = false;
+                if (InpSweepFSMEnable)
+                {
+                    int winBk = MqlMath.MathMax(InpSweepValidBars, InpSweepTrackBars);
+                    int bestBk = -1;
+                    for (int m = 0; m < S.swTrackCount; m++)
+                    {
+                        if (S.swTrack[m].dir != -dir) continue;
+                        if (S.swTrack[m].state == (int)ENUM_SWEEP_STATE.SWST_NONE || S.swTrack[m].state == (int)ENUM_SWEEP_STATE.SWST_EXPIRED) continue;
+                        if (AgeBars(S.swTrack[m].tSweep, now) > winBk) continue;
+                        if (MqlMath.MathAbs(S.swTrack[m].level - bos.level) > 0.35 * CandATR(S)) continue;
+                        if (bestBk < 0 || S.swTrack[m].tSweep > S.swTrack[bestBk].tSweep) bestBk = m;
+                    }
+                    if (bestBk >= 0)
+                    {
+                        swId = (ulong)S.swTrack[bestBk].id;
+                        poolId = S.swTrack[bestBk].pool_id;
+                        SweepClassOut sclBk = new SweepClassOut();
+                        sclBk.cls = (int)ENUM_SWEEP_CLASS.SWCLS_NONE; sclBk.revP = 0.0; sclBk.accP = 0.0;
+                        // v4.31 [audit-3b]: the verdict consumes the LEVEL-MATCHED
+                        // track (bestBk), never the freshest unrelated raid.
+                        if (SweepClassify(S, -dir, sclBk, bestBk))
+                        {
+                            accP = sclBk.accP;
+                            if (sclBk.cls == (int)ENUM_SWEEP_CLASS.SWCLS_BREAKOUT) accFSM = true;
+                            if (sclBk.cls == (int)ENUM_SWEEP_CLASS.SWCLS_REVERSAL) return false;
+                            if (sclBk.accP >= 100.0 * MqlMath.Clamp(InpBrkAcceptMinP, 0.0, 1.0)) accFSM = true;
+                        }
+                        // hard facts (authoritative even when AMBIGUOUS).
+                        if (S.swTrack[bestBk].consecBeyond >= InpBrkAcceptMinCloses &&
+                            S.swTrack[bestBk].maxBeyondATR >= 0.30 &&
+                            S.swTrack[bestBk].tReclaim == Unix0)
+                            accFSM = true;
+                        if (S.swTrack[bestBk].tReclaim > Unix0) accFSM = false;
+                    }
+                }
+                // acceptance verdict: FSM evidence OR the registry break record.
+                bool accepted = accFSM || (brkAccepted && brkCloses >= InpBrkAcceptMinCloses);
+                if (!accepted) return false;
+
+                InitCandidate(c, ENUM_ARCHETYPE.ARCH_BREAKOUT, dir);
+                double atr = CandATR(S);
+                double buf = InpSLBufferATR * atr;
+                c.entry_ref = dp.level;
+                c.chain_id = (int)MqlTime.ToUnix(bos.time);
+                c.trig = (dir > 0) ? ENUM_TRIG.TRIG_TOUCH_DN : ENUM_TRIG.TRIG_TOUCH_UP;
+                c.trig_level = dp.level;
+
+                // v4.30 [P1-G]: the full event graph rides the candidate explicitly.
+                c.pool_id = poolId;
+                c.sweep_id = swId;
+                c.disp_id = dispId;
+                c.break_id = brkId;
+                c.zone_q = 0.50 + 0.50 * MqlMath.Clamp(accP / 100.0, 0.0, 1.0);
+                // an FVG the breakout leg created (explicit origin edge).
+                if (dispId > 0 && InpEventGraphOn)
+                    for (int zk = 0; zk < S.zoneCount; zk++)
+                        if (S.zones[zk].origin_disp_id == dispId && S.zones[zk].dir == dir &&
+                            S.zones[zk].state != ENUM_ZONE_STATE.ZONE_FILLED && S.zones[zk].state != ENUM_ZONE_STATE.ZONE_EXPIRED)
+                        {
+                            c.src_zone_id = S.zones[zk].id;
+                            c.src_zone_high = S.zones[zk].z_high;
+                            c.src_zone_low = S.zones[zk].z_low;
+                            break;
+                        }
+
+                double bbase;
+                if (dir > 0)
+                    bbase = (S.lastSLvalid && S.lastSLprice < dp.level) ? S.lastSLprice : dp.aux;
+                else
+                    bbase = (S.lastSHvalid && S.lastSHprice > dp.level) ? S.lastSHprice : dp.aux;
+                c.sl_struct = bbase - (double)dir * buf;
+
+                if (!SetCommonTargets(S, c, true)) return false;
+                c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
+                c.note = MqlString.StringFormat("BOS@{0} disp={1}ATR accept={2} closes={3}{4}",
+                    PriceToStr(S, bos.level), MqlString.DoubleToString(dp.strength, 1),
+                    MqlString.DoubleToString(accP, 0), MqlString.IntegerToString(brkCloses),
+                    poolId > 0 ? " +pool" : "");
+                return true;
+            }
+
+            // MQL5:23498. 5. CHoCH reversal. A strictly CONFIRMED classified
+            // CHoCH (when required) + reaction zone; authoritative event-graph
+            // edges (break record, preceding raid, confirming displacement).
+            private bool DetectChochReversal(SymCtx S, int dir, DateTime now, SetupCandidate c)
+            {
+                // v4.20 [P0-2]: STRICTLY CONFIRMED classified CHoCH (POTENTIAL
+                // never qualifies) when confirmation is required.
+                if (InpChochRequireConfirm)
+                    if (!ChochConfirmedRecently(S, dir, 10, true)) return false;
+                MarketEvent ch;
+                if (!FindEvent(S, dir > 0 ? ENUM_EVENT_TYPE.EV_CHOCH_UP : ENUM_EVENT_TYPE.EV_CHOCH_DN, dir, now, 10, out ch)) return false;
+
+                ZoneObject z = null;
+                bool has_zone = false;
+                if (GetZone(S, ENUM_ZONE_TYPE.ZONE_FVG, dir, InpFVGExpiryBars, now, out z) && z.created >= ch.time)
+                    has_zone = true;
+                else if (GetZone(S, ENUM_ZONE_TYPE.ZONE_OB, dir, InpOBExpiryBars, now, out z) && z.created >= ch.time)
+                    has_zone = true;
+
+                InitCandidate(c, ENUM_ARCHETYPE.ARCH_CHOCH_REV, dir);
+                double atr = CandATR(S);
+                double buf = InpSLBufferATR * atr;
+
+                if (has_zone)
+                {
+                    c.entry_ref = (dir > 0) ? z.z_high : z.z_low;
+                    c.trig = (dir > 0) ? ENUM_TRIG.TRIG_TOUCH_DN : ENUM_TRIG.TRIG_TOUCH_UP;
+                    c.trig_level = c.entry_ref;
+                }
+                else
+                {
+                    c.entry_ref = S.m1[1].Close;
+                    c.trig = ENUM_TRIG.TRIG_MARKET;
+                    c.trig_level = c.entry_ref;
+                }
+
+                if (has_zone)
+                {
+                    c.src_zone_id = z.id;
+                    c.src_zone_high = z.z_high;
+                    c.src_zone_low = z.z_low;
+                }
+                c.chain_id = (int)MqlTime.ToUnix(ch.time);
+
+                // v4.30 [P1-G]: AUTHORITATIVE event-graph edges.
+                for (int bk = S.sbreakCount - 1; bk >= 0; bk--)
+                    if (S.sbreak[bk].active && S.sbreak[bk].dir == dir &&
+                        AgeBars(S.sbreak[bk].time, now) <= 10)
+                    { c.break_id = S.sbreak[bk].break_id; break; }
+                {
+                    int winCh = MqlMath.MathMax(InpSweepValidBars, InpSweepTrackBars);
+                    for (int m = S.swTrackCount - 1; m >= 0; m--)
+                        if (S.swTrack[m].dir == dir && S.swTrack[m].state != (int)ENUM_SWEEP_STATE.SWST_NONE &&
+                            S.swTrack[m].state != (int)ENUM_SWEEP_STATE.SWST_EXPIRED &&
+                            AgeBars(S.swTrack[m].tSweep, now) <= winCh)
+                        { c.sweep_id = (ulong)S.swTrack[m].id; c.pool_id = S.swTrack[m].pool_id; break; }
+                }
+                if (c.sweep_id > 0)
+                    for (int dk = S.dispCount - 1; dk >= 0; dk--)
+                        if (S.disps[dk].active && S.disps[dk].dir == dir &&
+                            S.disps[dk].assoc_sweep_id == c.sweep_id)
+                        { c.disp_id = S.disps[dk].disp_id; break; }
+                if (c.disp_id == 0 && has_zone && z.origin_disp_id > 0)
+                    c.disp_id = z.origin_disp_id;
+                if (has_zone && c.react_score <= 0.0)
+                    c.react_score = ZoneReactionScore(S, z, dir, 1);
+
+                double cbase;
+                if (dir > 0)
+                    cbase = S.lastSLvalid ? S.lastSLprice : ch.level - atr;
+                else
+                    cbase = S.lastSHvalid ? S.lastSHprice : ch.level + atr;
+                c.sl_struct = cbase - (double)dir * buf;
+
+                if (!SetCommonTargets(S, c, false)) return false;
+                c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
+                c.note = MqlString.StringFormat("CHoCH@{0}{1}", PriceToStr(S, ch.level), has_zone ? " +zone" : " market");
+                return true;
+            }
+
+            // MQL5:23585. 6. Session-open displacement (v4.20 [P1-8]). The ICT
+            // composition: pre-session accumulation range, a manipulation raid
+            // of a pre-session extreme, compression, directional context
+            // (HTF/MTF agreement) and a quality-graded displacement.
+            private bool DetectSessionDisplacement(SymCtx S, int dir, DateTime now, SetupCandidate c)
+            {
+                MarketEvent so;
+                MarketEvent dp;
+                if (!FindEvent(S, ENUM_EVENT_TYPE.EV_SESS_CORE_OPEN, +1, now, 30, out so)) return false;
+                if (!FindEvent(S, dir > 0 ? ENUM_EVENT_TYPE.EV_DISP_UP : ENUM_EVENT_TYPE.EV_DISP_DN, dir, now, 10, out dp)) return false;
+                if (dp.time < so.time) return false;
+
+                double atr = CandATR(S);
+                if (atr <= 0.0) return false;
+                int n = S.m1.Count;
+
+                // ---- pre-session range (the accumulation leg before the open) ----
+                int soB = IBarShift(S, so.time, false);
+                if (soB < 1) return false;
+                int preFrom = MqlMath.MathMin(n - 2, soB + MqlMath.MathMax(5, InpSessPreBars));
+                double preHigh = 0.0, preLow = 1e18;
+                for (int k = soB; k <= preFrom; k++)
+                {
+                    if (k < 1 || k >= n) continue;
+                    if (S.m1[k].High > preHigh) preHigh = S.m1[k].High;
+                    if (S.m1[k].Low < preLow) preLow = S.m1[k].Low;
+                }
+                if (preHigh <= 0.0 || preLow >= 1e17 || preHigh <= preLow) return false;
+
+                // ---- displacement quality (registry composite; fail-open 50) ----
+                double dispQ = 50.0;
+                int di = DisplacementFindIndex(S, dp.time, dir);
+                if (di >= 0) dispQ = S.disps[di].composite_score;
+                if (dispQ < InpSessDispQualMin) return false;
+
+                // ---- manipulation leg: the move originated by raiding a pre-session extreme ----
+                int dpB = IBarShift(S, dp.time, false);
+                if (dpB < 1 || dpB >= n) return false;
+                double raidExt = (dir > 0) ? MqlMath.MathMin(preLow, S.m1[dpB].Low)
+                                           : MqlMath.MathMax(preHigh, S.m1[dpB].High);
+                bool manipulation = (dir > 0) ? (raidExt < preLow - S.point)
+                                              : (raidExt > preHigh + S.point);
+                if (!manipulation)
+                    for (int k = MqlMath.MathMax(1, dpB); k <= MqlMath.MathMin(preFrom, dpB + 3); k++)
+                    {
+                        if (k < 1 || k >= n) continue;
+                        // v4.31 [audit-6]: the raid bar's OWN wick extreme is
+                        // folded into raidExt (else the SL sits INSIDE the wick).
+                        if (dir > 0 && S.m1[k].Low < preLow - S.point)
+                        { manipulation = true; raidExt = MqlMath.MathMin(raidExt, S.m1[k].Low); break; }
+                        if (dir < 0 && S.m1[k].High > preHigh + S.point)
+                        { manipulation = true; raidExt = MqlMath.MathMax(raidExt, S.m1[k].High); break; }
+                    }
+
+                // ---- compression: coiled pre-session range ----
+                bool compression = (preHigh - preLow) <= 1.8 * atr;
+
+                // ---- directional context: HTF / MTF agreement ----
+                bool ctxAligned = (S.htfBias == dir) ||
+                                  (InpMTFEnable && ((dir > 0 && S.mtfAlign >= 25.0) ||
+                                                    (dir < 0 && S.mtfAlign <= -25.0)));
+
+                // a bare displacement is noise: require the manipulation leg OR
+                // compression WITH directional agreement.
+                if (!(manipulation || (compression && ctxAligned))) return false;
+
+                InitCandidate(c, ENUM_ARCHETYPE.ARCH_SESS_DISP, dir);
+                double buf = InpSLBufferATR * atr;
+                c.entry_ref = dp.level;
+                c.chain_id = (int)MqlTime.ToUnix(so.time);
+                c.trig = (dir > 0) ? ENUM_TRIG.TRIG_TOUCH_DN : ENUM_TRIG.TRIG_TOUCH_UP;
+                c.trig_level = dp.level;
+                c.disp_id = (di >= 0) ? S.disps[di].disp_id : 0;
+                c.zone_q = MqlMath.Clamp(dispQ / 100.0, 0.0, 1.0);
+
+                // v4.30 [P1-G]: AUTHORITATIVE event-graph edges.
+                {
+                    int winSd = MqlMath.MathMax(InpSweepValidBars, InpSweepTrackBars);
+                    for (int m = S.swTrackCount - 1; m >= 0; m--)
+                        if (S.swTrack[m].dir == dir && S.swTrack[m].state != (int)ENUM_SWEEP_STATE.SWST_NONE &&
+                            S.swTrack[m].state != (int)ENUM_SWEEP_STATE.SWST_EXPIRED &&
+                            AgeBars(S.swTrack[m].tSweep, now) <= winSd)
+                        { c.sweep_id = (ulong)S.swTrack[m].id; c.pool_id = S.swTrack[m].pool_id; break; }
+                }
+                for (int bk = S.sbreakCount - 1; bk >= 0; bk--)
+                    if (S.sbreak[bk].active && S.sbreak[bk].dir == dir &&
+                        AgeBars(S.sbreak[bk].time, now) <= 10)
+                    { c.break_id = S.sbreak[bk].break_id; break; }
+                if (InpLiqRegistryOn && manipulation && c.pool_id == 0)
+                    for (int pk = 0; pk < S.liqCount; pk++)
+                        if (S.liq[pk].active && MqlMath.MathAbs(S.liq[pk].price - raidExt) <= 0.25 * atr)
+                        { c.pool_id = S.liq[pk].pool_id; break; }
+
+                // SL beyond the manipulation / pre-session extreme (structure first).
+                double sbase;
+                if (dir > 0)
+                    sbase = manipulation ? raidExt
+                        : ((S.lastSLvalid && S.lastSLprice < dp.aux) ? S.lastSLprice : dp.aux);
+                else
+                    sbase = manipulation ? raidExt
+                        : ((S.lastSHvalid && S.lastSHprice > dp.aux) ? S.lastSHprice : dp.aux);
+                c.sl_struct = sbase - (double)dir * buf;
+
+                if (!SetCommonTargets(S, c, true)) return false;
+                c.expires = now.AddSeconds(InpCandLifeBars * ElsConstants.SECONDS_PER_M1);
+                c.note = MqlString.StringFormat("sess-disp {0}ATR q={1}{2}{3}{4}",
+                    MqlString.DoubleToString(dp.strength, 1), MqlString.DoubleToString(dispQ, 0),
+                    manipulation ? "+MANIP" : "",
+                    compression ? "+COMP" : "",
+                    ctxAligned ? "+ALIGN" : "");
+                return true;
+            }
+
+            // MQL5:23703. SECTION 33: DETECTION ORCHESTRATOR (per symbol).
+            // Runs on every M1 close of that symbol: lifecycle (expiry +
+            // closed-bar structural invalidation), then per-arch/dir detection
+            // -> shadow route -> score -> SMC15 doctrine pass -> threshold/tier
+            // -> validate -> chain dedup -> arm. Rejections carry codes.
+            private void DetectAllCandidates(SymCtx S)
+            {
+                DateTime now = TimeCurrent();
+
+                // lifecycle: expire stale ACTIVE candidates + closed-bar
+                // structural invalidation (the m1 guard is fail-safe only;
+                // SymPass never calls detection without warmed history).
+                for (int k = 0; k < S.candCount; k++)
+                {
+                    if (S.cands[k].state == ENUM_CAND_STATE.CAND_ACTIVE && now > S.cands[k].expires)
+                    {
+                        S.cands[k].state = ENUM_CAND_STATE.CAND_EXPIRED;
+                        g_st.expired++;
+                        TelemetryFinal(S, S.cands[k], "EXPIRED", ENUM_REJECT.REJ_EXPIRED);
+                    }
+                    if (S.cands[k].state == ENUM_CAND_STATE.CAND_ACTIVE && S.m1.Count >= 2)
+                    {
+                        double px = (S.cands[k].dir > 0) ? S.m1[1].Low : S.m1[1].High;
+                        if ((S.cands[k].dir > 0 && px < S.cands[k].invalidation) ||
+                            (S.cands[k].dir < 0 && px > S.cands[k].invalidation))
+                        {
+                            S.cands[k].state = ENUM_CAND_STATE.CAND_INVALID;
+                            g_st.invalidated++;
+                            TelemetryFinal(S, S.cands[k], "INVALIDATED", ENUM_REJECT.REJ_INVALIDATED);
+                        }
+                    }
+                }
+
+                g_drawDirty |= ElsConstants.DRAW_CANDS;
+                int passChainId = 0;
+                ENUM_TIER passChainTier = ENUM_TIER.TIER_NONE;
+                for (int a = 1; a < ElsConstants.ARCH_COUNT; a++)
+                    for (int dd = 0; dd < 2; dd++)
+                    {
+                        int dir = (dd == 0) ? 1 : -1;
+                        ENUM_ARCHETYPE arch = (ENUM_ARCHETYPE)a;
+                        if (!ArchEnabled(arch)) continue;
+                        if (HasActiveCandidate(S, arch, dir)) continue;
+                        if (now < S.coolUntil[a, dd]) continue;
+
+                        SetupCandidate c = new SetupCandidate();
+                        ClearCandidate(c);
+                        bool ok = false;
+                        switch (arch)
+                        {
+                            case ENUM_ARCHETYPE.ARCH_SWEEP_REV: ok = DetectSweepReversal(S, dir, now, c); break;
+                            case ENUM_ARCHETYPE.ARCH_FVG_RETEST: ok = false; break;   // D4b: AC_DetectFVG
+                            case ENUM_ARCHETYPE.ARCH_OB_REJECT: ok = DetectOBRejection(S, dir, now, c); break;
+                            case ENUM_ARCHETYPE.ARCH_BREAKOUT: ok = false; break;    // D4b: AC_DetectBreakout
+                            case ENUM_ARCHETYPE.ARCH_CHOCH_REV: ok = false; break;   // D4b: AC_DetectChoch
+                            case ENUM_ARCHETYPE.ARCH_SESS_DISP: ok = DetectSessionDisplacement(S, dir, now, c); break;
+                            case ENUM_ARCHETYPE.ARCH_IFVG: ok = false; break;        // D4b: AC_DetectIFVG
+                            case ENUM_ARCHETYPE.ARCH_VA_REV: ok = false; break;      // D4c: DetectVAReversal
+                            default: ok = false; break;
+                        }
+                        if (!ok) continue;
+
+                        g_st.detected++;
+                        AC_FnRaw(S.selfIdx, (int)arch);
+                        // v4.56 [P2.1]: FVG_RETEST shadow routing (must EARN live back).
+                        if (arch == ENUM_ARCHETYPE.ARCH_FVG_RETEST && InpFVGRShadowRoute && !g_fvgrLive)
+                        {
+                            FVGROnShadow(S, c, dir);
+                            continue;
+                        }
+                        c.stage = (int)ENUM_CAND_STAGE.STAGE_QUALIFYING;
+                        S.detToday++;
+
+                        // ---- v4.20 [P0-1]: regime compatibility (NEVER a block) ----
+                        double archCompat = RegimeCompatScore(S, arch);
+                        if (archCompat < 0.70)
+                            DiagLog(ElsConstants.DIAG_INFO, S.sym, ArchetypeToString(arch) +
+                                (dir > 0 ? " BUY" : " SELL") +
+                                MqlString.StringFormat(" regime-degraded compat={0} (score/threshold/size adjust)",
+                                    MqlString.DoubleToString(archCompat, 2)));
+
+                        ScoreCandidate(S, c);
+
+                        // ---- v3.15 hook 5a: SMC doctrine quality pass ----
+                        // v4.0 [G]: the doctrine layer receives the ACTUAL
+                        // originating zone when the archetype was built from one.
+                        double zh15 = MqlMath.MathMax(c.entry_ref, c.sl_struct);
+                        double zl15 = MqlMath.MathMin(c.entry_ref, c.sl_struct);
+                        if (c.src_zone_id > 0)
+                        {
+                            ZoneObject sz15 = new ZoneObject();
+                            if (GetZoneById(S, c.src_zone_id, out sz15))
+                            {
+                                zh15 = MqlMath.MathMax(sz15.z_high, sz15.z_low);
+                                zl15 = MqlMath.MathMin(sz15.z_high, sz15.z_low);
+                            }
+                        }
+                        SMC15_Gate g15 = SMC15_GateEntry(S.sym,
+                            (dir > 0 ? SMC15_DIR.SMC15_LONG : SMC15_DIR.SMC15_SHORT),
+                            c.entry_ref, zh15, zl15);
+                        if (!g15.allowed)
+                        {
+                            g_st.rejections[(int)ENUM_REJECT.REJ_SCORE]++;
+                            continue;
+                        }
+                        if (g15.scoreAdjust != 0.0)
+                            c.score = MqlMath.Clamp(c.score + g15.scoreAdjust, 0.0, 100.0);
+                        // 4.12 liquidity-pool RR: cap TP2 at the doctrine's nearest
+                        // opposing pool when CLOSER than the engine target and still
+                        // paying the RR floor (mode 1 = fixed engine RR, untouched).
+                        if (g15.target > 0.0 && InpSMC15_RRMode != 1)
+                        {
+                            double risk15 = EffectiveSLDist(S, c.entry_ref, c.sl_struct);
+                            if (risk15 > 0.0)
+                            {
+                                double rr15 = SMC15_RR(c.entry_ref, c.sl_struct, g15.target,
+                                    (dir > 0 ? SMC15_DIR.SMC15_LONG : SMC15_DIR.SMC15_SHORT));
+                                double floor15 = (InpSMC15_RRMode == 2) ? InpMinRR : 1.0;
+                                if (rr15 >= floor15 &&
+                                    ((c.dir > 0 && g15.target < c.tp2_target) ||
+                                     (c.dir < 0 && g15.target > c.tp2_target)))
+                                {
+                                    c.tp2_target = g15.target;
+                                    c.rr = MqlMath.MathAbs(c.tp2_target - c.entry_ref) / risk15;
+                                    if (InpSMC15_Verbose)
+                                        _log.Print("ELS3 SMC15: " + S.sym + (c.dir > 0 ? " BUY" : " SELL") +
+                                            " TP2 capped to liquidity pool " + MqlString.DoubleToString(g15.target, S.digits) +
+                                            "  rr=" + MqlString.DoubleToString(c.rr, 2) +
+                                            "  ifc=" + MqlString.DoubleToString(g15.ifcTarget, S.digits));
+                                }
+                            }
+                        }
+
+                        double thr = RequiredThreshold(arch, S);
+                        c.tier = TierOf(c.score, thr);
+
+                        if (c.tier == ENUM_TIER.TIER_NONE)
+                        { g_st.rejections[(int)ENUM_REJECT.REJ_SCORE]++; AC_RejectCnt(S.selfIdx, (int)arch, ENUM_REJECT.REJ_SCORE); continue; }
+
+                        AC_FnQual(S.selfIdx, (int)arch);
+                        ENUM_REJECT rc = ValidateCandidate(S, c);
+                        if (rc != ENUM_REJECT.REJ_NONE)
+                        { g_st.rejections[(int)rc]++; AC_RejectCnt(S.selfIdx, (int)arch, rc); continue; }
+
+                        // ---- v4.0 [C]: causal-chain dedup ----
+                        // One market move = one primary setup per composition pass.
+                        if (InpChainDedupEnable && c.chain_id > 0)
+                        {
+                            if (c.chain_id == passChainId && (int)passChainTier >= (int)c.tier && c.tier != ENUM_TIER.TIER_APLUS)
+                            {
+                                g_st.rejections[(int)ENUM_REJECT.REJ_DUPLICATE]++;
+                                DiagLog(ElsConstants.DIAG_INFO, S.sym, ArchetypeToString(arch) +
+                                    (dir > 0 ? " BUY" : " SELL") +
+                                    " suppressed - same causal chain as this pass's primary");
+                                continue;
+                            }
+                            passChainId = c.chain_id;
+                            passChainTier = c.tier;
+                        }
+
+                        c.stage = (int)ENUM_CAND_STAGE.STAGE_ARMED;
+                        ReplaceOrAddCandidate(S, c);
+                        g_st.validated++;
+                        AC_FnArmed(S.selfIdx, (int)arch);
+                        TelemetryDetected(S, c, thr);
+                        DiagLog(ElsConstants.DIAG_INFO, S.sym, ArchetypeToString(arch) +
+                            (dir > 0 ? " BUY" : " SELL") +
+                            " tier=" + TierToString(c.tier) +
+                            " score=" + MqlString.DoubleToString(c.score, 1) +
+                            " thr=" + MqlString.DoubleToString(thr, 1) +
+                            " rr=" + MqlString.DoubleToString(c.rr, 2) +
+                            " [" + c.note + "]");
+                    }
             }
         }
 
@@ -5294,8 +6845,9 @@ namespace EliteLiquidityScalper
                 for (int k = 0; k < ElsConstants.SMC15_FVG_MAX; k++)
                 { s.fvgLo[k] = 0.0; s.fvgHi[k] = 0.0; s.fvgDir[k] = 0; s.fvgT[k] = Unix0; }
                 s.fvgCount = 0;
-                SMC15_Pool empty = new SMC15_Pool(); empty.kind = 0; empty.price = 0.0; empty.swept = false; empty.sweepTime = Unix0;
-                for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++) s.pools[k] = empty;
+                // SR-034 (D4a): MQL5 assigns struct COPIES per slot; aliasing one
+                // instance corrupts all 8 slots on the first pool write.
+                for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++) s.pools[k] = new SMC15_Pool();
                 SMC15_states.Add(s);
                 return n;
             }
@@ -5947,6 +7499,7 @@ namespace EliteLiquidityScalper
             {
                 if (si < 0 || si >= g_symCount) return;
                 if (!g_ctx[si].enabled) return;
+                SMC15_Update(g_ctx[si].sym);   // D4a (MQL5:15781 hook 3: doctrine refresh, self-throttled)
 
                 bool wasOK = g_ctx[si].dataOK;                 // v3.11: flip watch
                 bool dataOK = UpdateMarketData(g_ctx[si]);
@@ -5996,6 +7549,557 @@ namespace EliteLiquidityScalper
 
                 if (dataOK && fresh && allow_entries)
                     EvaluateCandidateTriggers(si);
+            }
+        }
+
+    // ---- Engines/QualityEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:19649. v4.30 [P1-D]: UNIFIED multi-timeframe alignment score
+            // (0..1). The SAME weighted H4/H1/M15/M5/M1 vote object the MTF engine
+            // maintains. 0.5 = neutral; the vote sign resolves vs the direction.
+            private double MTFAlignmentScore(SymCtx S, int dir)
+            {
+                if (!InpMTFEnable)
+                    return ((int)S.htfBias == dir) ? 1.0 : (((int)S.htfBias == (int)ENUM_HTF_BIAS.HTF_NEUTRAL) ? 0.5 : 0.0);
+                double wsum = 0.0, bsum = 0.0;
+                if (S.biasH4Valid) { wsum += InpBiasH4Weight; bsum += InpBiasH4Weight * (double)((int)S.biasH4 * dir); }
+                if (S.biasH1Valid) { wsum += InpBiasH1Weight; bsum += InpBiasH1Weight * (double)((int)S.biasH1 * dir); }
+                if (S.htfFresh) { wsum += InpBiasM15Weight; bsum += InpBiasM15Weight * (double)((int)S.htfBias * dir); }
+                if (S.biasM5Valid) { wsum += InpBiasM5Weight; bsum += InpBiasM5Weight * (double)((int)S.biasM5 * dir); }
+                if ((int)S.structState != (int)ENUM_STRUCT_DIR.STRUCT_NEUTRAL)
+                { wsum += InpBiasM1Weight; bsum += InpBiasM1Weight * (double)((int)S.structState * dir); }
+                if (wsum <= 0.0) return 0.5;
+                return MqlMath.Clamp(0.5 + 0.5 * (bsum / wsum), 0.0, 1.0);
+            }
+
+            // MQL5:19671. v4.30 [P1-E]: TRUE approach velocity in ATR per bar.
+            private double ZoneApproachVelocity(SymCtx S, ZoneObject z, int dir)
+            {
+                double atr = CandATR(S);
+                if (atr <= 0.0) return 0.0;
+                int n = S.m1.Count;
+                DateTime rtT = ActiveRetestTime(z);
+                if (rtT <= Unix0) return 0.0;
+                int rb = IBarShift(S, rtT, false);
+                if (rb < 1) rb = 1;
+                int w = MqlMath.MathMax(3, InpZoneVelWinBars);
+                int from = MqlMath.MathMin(n - 1, rb + w);
+                if (from <= rb) return 0.0;
+                double hi = S.m1[rb].High, lo = S.m1[rb].Low;
+                for (int k = rb; k <= from; k++)
+                {
+                    if (S.m1[k].High > hi) hi = S.m1[k].High;
+                    if (S.m1[k].Low < lo) lo = S.m1[k].Low;
+                }
+                double travel = (dir > 0) ? (hi - S.m1[rb].Low) : (S.m1[rb].High - lo);
+                if (travel <= 0.0) return 0.0;
+                return travel / ((double)(from - rb + 1) * atr);
+            }
+
+            // MQL5:19697. Premium/discount position of the zone inside the ACTIVE
+            // swing range (discount demand for BUYs, premium supply for SELLs).
+            private double ZonePremiumDiscount(SymCtx S, ZoneObject z, int dir)
+            {
+                if (!S.lastSHvalid || !S.lastSLvalid) return 0.5;
+                double hi = S.lastSHprice, lo = S.lastSLprice;
+                if (hi <= lo) return 0.5;
+                double mid = 0.5 * (z.z_low + z.z_high);
+                double loc = MqlMath.Clamp((mid - lo) / (hi - lo), 0.0, 1.0);
+                return (dir > 0) ? MqlMath.Clamp(1.0 - loc, 0.0, 1.0) : MqlMath.Clamp(loc, 0.0, 1.0);
+            }
+
+            // MQL5:19709. Originating liquidity pool quality: the zone's OWN causal
+            // chain zone -> displacement -> sweep -> pool (explicit registry ids).
+            private double ZoneOriginPoolQuality(SymCtx S, ZoneObject z)
+            {
+                if (z.origin_disp_id == 0 || !InpLiqRegistryOn) return 0.5;
+                ulong swId = 0;
+                for (int dk = 0; dk < S.dispCount; dk++)
+                    if (S.disps[dk].active && S.disps[dk].disp_id == z.origin_disp_id)
+                    { swId = S.disps[dk].assoc_sweep_id; break; }
+                if (swId == 0) return 0.5;
+                ulong pid = 0;
+                for (int mk = 0; mk < S.swTrackCount; mk++)
+                    if ((ulong)S.swTrack[mk].id == swId) { pid = S.swTrack[mk].pool_id; break; }
+                if (pid == 0) return 0.5;
+                for (int pk = 0; pk < S.liqCount; pk++)
+                    if (S.liq[pk].active && S.liq[pk].pool_id == pid)
+                        return MqlMath.Clamp(S.liq[pk].liquidity_score / 100.0, 0.0, 1.0);
+                return 0.5;
+            }
+
+            // MQL5:19729. Structure-break quality associated with the zone's origin
+            // leg, graded on the registry's own classification scale.
+            private double ZoneBreakQuality(SymCtx S, ZoneObject z, int dir)
+            {
+                for (int bk = 0; bk < S.sbreakCount; bk++)
+                {
+                    if (!S.sbreak[bk].active || S.sbreak[bk].dir != dir) continue;
+                    long dsec = (long)(S.sbreak[bk].time - z.created).TotalSeconds;
+                    if (dsec < -3 * (long)ElsConstants.SECONDS_PER_M1 || dsec > 8 * (long)ElsConstants.SECONDS_PER_M1) continue;
+                    switch (S.sbreak[bk].quality)
+                    {
+                        case ENUM_BREAK_QUALITY.BREAK_STRONG_BOS: return 0.80;
+                        case ENUM_BREAK_QUALITY.BREAK_CONFIRMED_CHOCH: return 0.90;
+                        case ENUM_BREAK_QUALITY.BREAK_POTENTIAL_CHOCH: return 0.65;
+                        case ENUM_BREAK_QUALITY.BREAK_VALID_BOS: return 0.55;
+                        case ENUM_BREAK_QUALITY.BREAK_WEAK_BOS: return 0.25;
+                        default: return 0.10;
+                    }
+                }
+                return 0.5;
+            }
+
+            // MQL5:19752. Target-liquidity quality: the nearest live registry pool
+            // on the zone's trade side beyond the zone (post-raid pools excluded).
+            private double ZoneTargetLiqQuality(SymCtx S, ZoneObject z, int dir)
+            {
+                if (!InpLiqRegistryOn) return 0.5;
+                double bestP = 0.0, bestQ = 0.0;
+                bool has = false;
+                for (int pk = 0; pk < S.liqCount; pk++)
+                {
+                    if (!S.liq[pk].active) continue;
+                    if ((int)S.liq[pk].state >= (int)ENUM_LIQ_LIFECYCLE.LIQ_LC_RAIDED) continue;
+                    double p = S.liq[pk].price;
+                    bool ahead = (dir > 0) ? (p > z.z_high) : (p < z.z_low);
+                    if (!ahead) continue;
+                    if (!has || (dir > 0 ? (p < bestP) : (p > bestP)))
+                    {
+                        bestP = p;
+                        bestQ = MqlMath.Clamp(S.liq[pk].liquidity_score / 100.0, 0.0, 1.0);
+                        has = true;
+                    }
+                }
+                return has ? bestQ : 0.4;
+            }
+
+            // MQL5:19778. Learned base rate of the archetype (pooled population).
+            private double ArchBaseRate(ENUM_ARCHETYPE arch)
+            {
+                int a = (int)arch;
+                if (a <= 0 || a >= (int)ENUM_ARCHETYPE.ARCH_COUNT) return 0.5;
+                int n = g_arch[a].trades;
+                if (n < 24) return 0.5;
+                return MqlMath.Clamp((double)g_arch[a].wins / (double)n, 0.0, 1.0);
+            }
+
+            // MQL5:19793. v3.18 [A1] + v4.30 [#5]: FVG quality engine, FULLY
+            // INTEGRATED. Weights sum 1.00 (see MQL5 header).
+            private double FVGQualityScore(SymCtx S, ZoneObject z, int dir, double reactScore = -1.0)
+            {
+                double atr = CandATR(S);
+                if (atr <= 0.0) return 0.5;
+                int n = S.m1.Count;
+                int sc = IBarShift(S, z.created, false);
+                if (sc < 1 || sc + 4 >= n) return 0.5;
+
+                double q = 0.0;
+
+                // 1) ORIGIN DISPLACEMENT EVENT (registry composite via explicit edge)
+                bool haveDisp = false;
+                if (z.origin_disp_id > 0)
+                    for (int dk = 0; dk < S.dispCount; dk++)
+                        if (S.disps[dk].active && S.disps[dk].disp_id == z.origin_disp_id)
+                        {
+                            q += 0.22 * MqlMath.Clamp(S.disps[dk].composite_score / 100.0, 0.0, 1.0);
+                            haveDisp = true;
+                            break;
+                        }
+                if (!haveDisp)
+                {
+                    double maxBody = 0.0;
+                    for (int k = sc; k <= sc + 3 && k < n; k++)
+                    {
+                        double b = MqlMath.MathAbs(S.m1[k].Close - S.m1[k].Open);
+                        if (b > maxBody) maxBody = b;
+                    }
+                    double impScore = MqlMath.Clamp((maxBody / atr - InpFVGMinImpulseATR) / (2.0 * InpFVGMinImpulseATR), 0.0, 1.0);
+                    q += 0.14 * impScore;
+                }
+
+                // 2) freshness
+                int age = AgeBars(z.created, TimeCurrent());
+                double ageScore = 1.0 - MqlMath.Clamp((double)age / (double)MqlMath.MathMax(1, InpFVGMaxAgeBars), 0.0, 1.0);
+                q += 0.13 * ageScore;
+
+                // 3) UNIFIED MTF alignment
+                q += 0.15 * MTFAlignmentScore(S, dir);
+
+                // 4) volume at creation vs the running average
+                if (S.volAvg > 0.5)
+                {
+                    double volRatio = (double)S.m1[sc].TickVolume / S.volAvg;
+                    q += 0.05 * MqlMath.Clamp(volRatio - 1.0, 0.0, 1.0);
+                }
+
+                // 5) OB overlap
+                for (int k = 0; k < S.zoneCount; k++)
+                {
+                    if (S.zones[k].ztype != ENUM_ZONE_TYPE.ZONE_OB || S.zones[k].dir != dir) continue;
+                    if (S.zones[k].state == ENUM_ZONE_STATE.ZONE_FILLED || S.zones[k].state == ENUM_ZONE_STATE.ZONE_EXPIRED) continue;
+                    double lo = MqlMath.MathMax(z.z_low, S.zones[k].z_low);
+                    double hi = MqlMath.MathMin(z.z_high, S.zones[k].z_high);
+                    if (hi > lo)
+                    {
+                        double span = z.z_high - z.z_low;
+                        if (span > 0.0 && (hi - lo) / span > 0.30) { q += 0.06; break; }
+                    }
+                }
+
+                // 6) ATR percentile regime
+                if (S.atrPctValid)
+                {
+                    if (S.atrPct >= 40 && S.atrPct <= 85) q += 0.05;
+                    else if (S.atrPct < 20) q -= 0.05;
+                }
+
+                // 7) BBW compression = coiled spring
+                if (S.bbwPctValid && S.bbwPct < ElsConstants.BBW_PCT_COMPRESS) q += 0.02;
+
+                // 8) originating liquidity pool quality
+                q += 0.08 * ZoneOriginPoolQuality(S, z);
+
+                // 9) associated structure-break grade
+                q += 0.05 * ZoneBreakQuality(S, z, dir);
+
+                // 10) premium/discount location
+                q += 0.06 * ZonePremiumDiscount(S, z, dir);
+
+                // 11) target-liquidity quality
+                q += 0.03 * ZoneTargetLiqQuality(S, z, dir);
+
+                // 12) CURRENT reaction quality
+                q += (reactScore >= 0.0) ? 0.07 * MqlMath.Clamp(reactScore / 100.0, 0.0, 1.0) : 0.035;
+
+                // 13) learned archetype base rate
+                q += 0.03 * ArchBaseRate(ENUM_ARCHETYPE.ARCH_FVG_RETEST);
+
+                return MqlMath.Clamp(q, 0.0, 1.0);
+            }
+
+            // MQL5:19905. v4.30 [P0-A]: the ACTIVE retest time (last in-contact bar,
+            // else last retest event start, else first retest).
+            private DateTime ActiveRetestTime(ZoneObject z)
+            {
+                if (z.last_contact > Unix0) return z.last_contact;
+                return (z.last_retest > Unix0) ? z.last_retest : z.retest_time;
+            }
+
+            // MQL5:19922. v4.20 [P1-6]: SHARED zone reaction engine (0..100).
+            private double ZoneReactionScore(SymCtx S, ZoneObject z, int dir, int k)
+            {
+                int n = S.m1.Count;
+                if (k < 1 || k + 1 >= n) return 0.0;
+                double atr = CandATR(S);
+                if (atr <= 0.0) return 50.0;
+
+                double body = MqlMath.MathAbs(S.m1[k].Close - S.m1[k].Open);
+                double range = S.m1[k].High - S.m1[k].Low;
+                if (range <= 0.0) return 0.0;
+                double score = 0.0;
+
+                // 1) rejection wick against the zone (30)
+                double wick = (dir > 0) ? (MqlMath.MathMin(S.m1[k].Close, S.m1[k].Open) - S.m1[k].Low)
+                                        : (S.m1[k].High - MqlMath.MathMax(S.m1[k].Close, S.m1[k].Open));
+                double wickAtr = wick / atr;
+                double wickBody = (body > 0.0) ? wick / body : (wick > 0.0 ? 3.0 : 0.0);
+                score += ElsConstants.ZREACT_WICK_MAX * MqlMath.Clamp(wickAtr / 0.60, 0.0, 1.0) *
+                         MqlMath.Clamp(wickBody / 1.50, 0.0, 1.0);
+
+                // 2) engulfing of the prior bar (20)
+                if (dir > 0 && S.m1[k].Close > S.m1[k].Open && S.m1[k + 1].Close < S.m1[k + 1].Open &&
+                    S.m1[k].Close > S.m1[k + 1].Open && S.m1[k].Open < S.m1[k + 1].Close)
+                    score += ElsConstants.ZREACT_ENGULF_MAX * MqlMath.Clamp(body / atr, 0.0, 1.0);
+                if (dir < 0 && S.m1[k].Close < S.m1[k].Open && S.m1[k + 1].Close > S.m1[k + 1].Open &&
+                    S.m1[k].Close < S.m1[k + 1].Open && S.m1[k].Open > S.m1[k + 1].Close)
+                    score += ElsConstants.ZREACT_ENGULF_MAX * MqlMath.Clamp(body / atr, 0.0, 1.0);
+
+                // 3) momentum close location (20)
+                double closeFrac = (dir > 0) ? (S.m1[k].Close - S.m1[k].Low) / range
+                                             : (S.m1[k].High - S.m1[k].Close) / range;
+                score += ElsConstants.ZREACT_MOMENTUM_MAX * MqlMath.Clamp((closeFrac - 0.45) / 0.45, 0.0, 1.0) *
+                         MqlMath.Clamp(body / (0.80 * atr), 0.0, 1.0);
+
+                // 4) reaction velocity: close distance beyond the NEAR zone edge (15)
+                double edge = (dir > 0) ? z.z_high : z.z_low;
+                double away = (dir > 0) ? (S.m1[k].Close - edge) : (edge - S.m1[k].Close);
+                score += ElsConstants.ZREACT_VELOCITY_MAX * MqlMath.Clamp(away / (0.50 * atr), 0.0, 1.0);
+
+                // 5) follow-through on the NEXT closed bar (15)
+                if (k - 1 >= 1)
+                {
+                    double fbody = MqlMath.MathAbs(S.m1[k - 1].Close - S.m1[k - 1].Open);
+                    bool fDir = (dir > 0) ? (S.m1[k - 1].Close > S.m1[k - 1].Open)
+                                          : (S.m1[k - 1].Close < S.m1[k - 1].Open);
+                    if (fDir) score += ElsConstants.ZREACT_FOLLOW_MAX * MqlMath.Clamp(fbody / (0.60 * atr), 0.0, 1.0);
+                }
+
+                if (z.time_inside_secs > 5 * ElsConstants.SECONDS_PER_M1) score *= 0.85;
+
+                // v4.91 [FP]: footprint reaction proof (0 until the D4c sensor lands)
+                if (InpFPZoneReactBoost)
+                {
+                    double fpZ = FP_ZoneReactBonus(S, z, dir);
+                    if (fpZ > 0.0)
+                    {
+                        score += fpZ;
+                        g_fpZoneReactN++;
+                    }
+                }
+
+                return MqlMath.Clamp(score, 0.0, 100.0);
+            }
+
+            // MQL5:19993. v3.18 [A2] legacy boolean shapes - the explicit fallback
+            // when the shared engine is switched off.
+            private bool FVGRetestResponseAt(SymCtx S, ZoneObject z, int dir, int k)
+            {
+                int n = S.m1.Count;
+                if (k < 1 || k + 1 >= n) return false;
+                double atr = CandATR(S);
+                if (atr <= 0.0) return true;
+
+                double body = MqlMath.MathAbs(S.m1[k].Close - S.m1[k].Open);
+                double range = S.m1[k].High - S.m1[k].Low;
+                if (range <= 0.0) return false;
+
+                if (dir > 0)
+                {
+                    double lowerWick = MqlMath.MathMin(S.m1[k].Close, S.m1[k].Open) - S.m1[k].Low;
+                    if (lowerWick >= 0.6 * body && lowerWick >= 0.25 * atr && S.m1[k].Close > z.z_low)
+                        return true;
+                }
+                else
+                {
+                    double upperWick = S.m1[k].High - MqlMath.MathMax(S.m1[k].Close, S.m1[k].Open);
+                    if (upperWick >= 0.6 * body && upperWick >= 0.25 * atr && S.m1[k].Close < z.z_high)
+                        return true;
+                }
+
+                if (dir > 0)
+                {
+                    if (S.m1[k].Close > S.m1[k].Open && S.m1[k + 1].Close < S.m1[k + 1].Open &&
+                        S.m1[k].Close > S.m1[k + 1].Open && S.m1[k].Open < S.m1[k + 1].Close && body > 0.5 * atr)
+                        return true;
+                }
+                else
+                {
+                    if (S.m1[k].Close < S.m1[k].Open && S.m1[k + 1].Close > S.m1[k + 1].Open &&
+                        S.m1[k].Close < S.m1[k + 1].Open && S.m1[k].Open > S.m1[k + 1].Close && body > 0.5 * atr)
+                        return true;
+                }
+
+                double closeFrac = (dir > 0) ? (S.m1[k].Close - S.m1[k].Low) / range
+                                             : (S.m1[k].High - S.m1[k].Close) / range;
+                if (closeFrac >= 0.70 && body >= 0.60 * atr) return true;
+
+                return false;
+            }
+
+            // MQL5:20062. v4.20 [P1-5]: ADAPTIVE penetration window. Bounded: min in
+            // [10,40], max in [50,92], width >= 25.
+            private void ZoneAdaptiveDepthWindow(SymCtx S, ZoneObject z, int dir,
+                double quality, double reactScore, ref double minPct, ref double maxPct)
+            {
+                minPct = InpFVGMinDepthPct;
+                maxPct = InpFVGMaxDepthPct;
+                if (!InpFVGAdaptPen) return;
+                double atr = CandATR(S);
+                if (atr <= 0.0) return;
+
+                double Q = MqlMath.Clamp(quality, 0.0, 1.0);
+                minPct -= 10.0 * Q;
+                maxPct -= 25.0 * (1.0 - Q);
+
+                if (z.origin_disp_id > 0)
+                {
+                    for (int k = 0; k < S.dispCount; k++)
+                        if (S.disps[k].active && S.disps[k].disp_id == z.origin_disp_id)
+                        {
+                            if (S.disps[k].body_atr >= 2.0) maxPct += 5.0;
+                            break;
+                        }
+                }
+
+                {
+                    double velATR = ZoneApproachVelocity(S, z, dir);
+                    if (velATR > 0.0)
+                    {
+                        double vn = MqlMath.Clamp(velATR / InpZoneVelRefATR, 0.0, 2.0);
+                        if (vn >= 1.25) minPct += 6.0;
+                        else if (vn >= 0.75) minPct += 2.0;
+                        else if (vn <= 0.30) minPct -= 6.0;
+                        else if (vn <= 0.55) minPct -= 2.0;
+                    }
+                    else if (ActiveRetestTime(z) > Unix0 && z.created > Unix0)
+                    {
+                        int vel0 = AgeBars(z.created, ActiveRetestTime(z));
+                        if (vel0 <= 3) minPct += 5.0;
+                        else if (vel0 >= 15) minPct -= 5.0;
+                    }
+                }
+
+                if (z.retest_count >= 3 || z.event_bars >= 4) maxPct -= 10.0;
+                if (reactScore >= 60.0) maxPct += 5.0;
+
+                if (S.regime == (int)ENUM_REGIME.REGIME_RANGING) maxPct += 5.0;
+                if (S.regime == (int)ENUM_REGIME.REGIME_EXPANSION) maxPct -= 10.0;
+                if (S.atrPctValid)
+                {
+                    if (S.atrPct > 85) maxPct -= 5.0;
+                    if (S.atrPct < 20) maxPct -= 5.0;
+                }
+
+                minPct = MqlMath.Clamp(minPct, 10.0, 40.0);
+                maxPct = MqlMath.Clamp(maxPct, 50.0, 92.0);
+                if (maxPct - minPct < 25.0) maxPct = MqlMath.MathMin(92.0, minPct + 25.0);
+            }
+
+            // MQL5:20124. v3.18 [A3] + v4.20 [P1-5]: fill-depth window on the
+            // ACTIVE retest bar, ADAPTIVE.
+            private bool FVGFillDepthValid(SymCtx S, ZoneObject z, int dir,
+                double quality, double reactScore)
+            {
+                int n = S.m1.Count;
+                if (n < 3) return true;
+                double span = z.z_high - z.z_low;
+                if (span <= 0.0) return false;
+
+                int rt = (ActiveRetestTime(z) > Unix0) ? IBarShift(S, ActiveRetestTime(z), false) : 1;
+                if (rt < 1 || rt >= n) rt = 1;
+
+                double depthPct;
+                if (dir > 0)
+                {
+                    double low = S.m1[rt].Low;
+                    if (low > z.z_high) depthPct = 0.0;
+                    else if (low < z.z_low) depthPct = 100.0;
+                    else depthPct = (z.z_high - low) / span * 100.0;
+                }
+                else
+                {
+                    double high = S.m1[rt].High;
+                    if (high < z.z_low) depthPct = 0.0;
+                    else if (high > z.z_high) depthPct = 100.0;
+                    else depthPct = (high - z.z_low) / span * 100.0;
+                }
+
+                double minPct = 0.0, maxPct = 0.0;
+                ZoneAdaptiveDepthWindow(S, z, dir, quality, reactScore, ref minPct, ref maxPct);
+                bool windowOk = (depthPct >= minPct && depthPct <= maxPct);
+                if (!windowOk) return false;
+                if (z.pen_class == ENUM_FVG_PEN_CLASS.FVG_PEN_INVALID) return false;
+                if (z.closes_inside >= 3 && z.current_fill_ratio >= 0.60) return false;
+                if (z.pen_class == ENUM_FVG_PEN_CLASS.FVG_PEN_ACCEPTANCE &&
+                    (!InpFVGAdaptPen || depthPct > maxPct)) return false;
+                return true;
+            }
+
+            // MQL5:20185. v4.20 [P1-7] + v4.30 [#5]: OB quality engine, FULLY
+            // INTEGRATED. Weights sum 1.00 (see MQL5 header).
+            private double OBQualityScore(SymCtx S, ZoneObject z, int dir, double reactScore = -1.0)
+            {
+                double atr = CandATR(S);
+                if (atr <= 0.0) return 0.5;
+                int n = S.m1.Count;
+                int sc = IBarShift(S, z.created, false);
+                if (sc < 1 || sc + 1 >= n) return 0.5;
+
+                double q = 0.0;
+
+                // 1) ORIGIN DISPLACEMENT EVENT
+                bool haveDispOb = false;
+                {
+                    int dkOb = DisplacementFindIndex(S, z.created, dir);
+                    if (dkOb >= 0)
+                    {
+                        q += 0.22 * MqlMath.Clamp(S.disps[dkOb].composite_score / 100.0, 0.0, 1.0);
+                        haveDispOb = true;
+                    }
+                }
+                if (!haveDispOb)
+                {
+                    double body = MqlMath.MathAbs(S.m1[sc].Close - S.m1[sc].Open);
+                    q += 0.14 * MqlMath.Clamp(body / (2.0 * atr), 0.0, 1.0);
+                }
+
+                // 2) freshness x mitigation
+                int age = AgeBars(z.created, TimeCurrent());
+                double fresh = 1.0 - MqlMath.Clamp((double)age / (double)MqlMath.MathMax(1, InpOBExpiryBars), 0.0, 1.0);
+                fresh *= MqlMath.Clamp(1.0 - z.max_pen_pct * 0.6, 0.25, 1.0);
+                q += 0.13 * fresh;
+
+                // 3) UNIFIED MTF alignment
+                q += 0.15 * MTFAlignmentScore(S, dir);
+
+                // 4) volume at origin vs the running average
+                if (S.volAvg > 0.5)
+                    q += 0.05 * MqlMath.Clamp((double)S.m1[sc].TickVolume / S.volAvg - 1.0, 0.0, 1.0);
+
+                // 5) liquidity association: the block overlaps a registered pool
+                if (InpLiqRegistryOn)
+                {
+                    for (int k = 0; k < S.liqCount; k++)
+                    {
+                        if (!S.liq[k].active) continue;
+                        double lo = MqlMath.MathMax(z.z_low, S.liq[k].price - 0.15 * atr);
+                        double hi = MqlMath.MathMin(z.z_high, S.liq[k].price + 0.15 * atr);
+                        if (hi > lo) { q += 0.10; break; }
+                    }
+                }
+
+                // 6) structure association (graded registry break)
+                q += 0.10 * ZoneBreakQuality(S, z, dir);
+
+                // 7) premium/discount location
+                q += 0.06 * ZonePremiumDiscount(S, z, dir);
+
+                // 8) target-liquidity quality
+                q += 0.03 * ZoneTargetLiqQuality(S, z, dir);
+
+                // 9) ATR regime fit
+                if (S.atrPctValid && S.atrPct >= 30 && S.atrPct <= 80) q += 0.04;
+
+                // 10) CURRENT reaction quality
+                q += (reactScore >= 0.0) ? 0.07 * MqlMath.Clamp(reactScore / 100.0, 0.0, 1.0) : 0.035;
+
+                // 11) learned archetype base rate
+                q += 0.03 * ArchBaseRate(ENUM_ARCHETYPE.ARCH_OB_REJECT);
+
+                // 12) FVG-pair overlap
+                for (int k = 0; k < S.zoneCount; k++)
+                {
+                    if (S.zones[k].ztype != ENUM_ZONE_TYPE.ZONE_FVG || S.zones[k].dir != dir) continue;
+                    if (S.zones[k].state == ENUM_ZONE_STATE.ZONE_FILLED || S.zones[k].state == ENUM_ZONE_STATE.ZONE_EXPIRED) continue;
+                    double lo = MqlMath.MathMax(z.z_low, S.zones[k].z_low);
+                    double hi = MqlMath.MathMin(z.z_high, S.zones[k].z_high);
+                    if (hi > lo)
+                    {
+                        double span = z.z_high - z.z_low;
+                        if (span > 0.0 && (hi - lo) / span > 0.30) { q += 0.02; break; }
+                    }
+                }
+
+                return MqlMath.Clamp(q, 0.0, 1.0);
+            }
+
+            // ---- FlowForge sensor reads: NEUTRAL until the D4c engine lands ----
+            // (MQL5:8348-8388 return exactly these values with e == NULL.)
+            private double FP_FlowComponent(SymCtx S, int dir) { return 0.5; }
+            private double FP_ScoreAdj(SymCtx S, int dir) { return 0.0; }
+            private double FP_ZoneReactBonus(SymCtx S, ZoneObject z, int dir) { return 0.0; }
+            private double FP_OppFlowStrength(SymCtx S, int dir) { return 0.0; }
+
+            // MQL5:8390. Bounded blend of the timing component with the flow
+            // component. share in [0, 0.5]; neutral flow (0.5) leaves timing intact.
+            private void FP_BlendTiming(ref double timing, double flow)
+            {
+                if (!InpFPEnable || InpFPTimingShare <= 0.0)
+                    return;
+                double share = MqlMath.Clamp(InpFPTimingShare, 0.0, 0.5);
+                timing = (1.0 - share) * timing + share * flow;
             }
         }
 
@@ -6382,6 +8486,1904 @@ namespace EliteLiquidityScalper
             }
         }
 
+    // ---- Engines/SMC15Engine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // ---- D4a doctrine leases (mirrors the D3b TF-lease pattern) ----
+            private Bars[] _cBarsDoc;
+            private Bars[] _cBarsHtf;
+
+            private void D4EnsureDocBars()
+            {
+                if (_cBarsDoc == null) _cBarsDoc = new Bars[ElsConstants.MAX_SYMBOLS];
+                if (_cBarsHtf == null) _cBarsHtf = new Bars[ElsConstants.MAX_SYMBOLS];
+            }
+
+            // Called from CtxCreateHandles (S.cls is set by then). Same rule as
+            // SMC15_TF without the g_symCount dependency (universe still building).
+            private void D4LeaseDocBars(SymCtx S)
+            {
+                D4EnsureDocBars();
+                int si = S.selfIdx;
+                try
+                {
+                    TimeFrame effDoc = (InpFXTFEnable && S.cls == ENUM_SYM_CLASS.SYM_FX)
+                        ? InpFXDoctrineTF : InpSMC15_DoctrineTF;
+                    _cBarsDoc[si] = MarketData.GetBars(effDoc, S.sym);
+                    if (_cBarsDoc[si] == null || _cBarsDoc[si].Count < 5)
+                        throw new Exception("doctrine bars unavailable");
+                }
+                catch (Exception ex)
+                {
+                    _cBarsDoc[si] = null;
+                    DiagLog(ElsConstants.DIAG_WARN, S.canon,
+                        "(" + S.sym + ") doctrine-TF lease failed - " +
+                        "SMC15 gates degrade to fail-safe neutral, err=" + ex.Message);
+                }
+                try
+                {
+                    _cBarsHtf[si] = MarketData.GetBars(InpSMC15_HTF, S.sym);
+                    if (_cBarsHtf[si] == null || _cBarsHtf[si].Count < 5)
+                        throw new Exception("doctrine-HTF bars unavailable");
+                }
+                catch (Exception ex)
+                {
+                    _cBarsHtf[si] = null;
+                    DiagLog(ElsConstants.DIAG_WARN, S.canon,
+                        "(" + S.sym + ") doctrine-HTF lease failed - " +
+                        "SMC15 HTF bias degrades to fail-safe neutral, err=" + ex.Message);
+                }
+            }
+
+            // ---- D4a doctrine globals (MQL5:2200-2212) ----
+            private List<SMC15_ZoneVerdict> SMC15_zones = new List<SMC15_ZoneVerdict>();
+            private int SMC15_zoneNext = 0;
+            private SMC15_Gate SMC15_lastGate = new SMC15_Gate();
+            private string SMC15_lastGateSym = "";
+            private DateTime SMC15_lastGateTime;
+            private int SMC15_blocks = 0;
+            private int g_smc15Off = 0;
+            private DateTime g_smc15OffT;
+
+            // ---- guarded newest-first series readers (0/Unix0 when missing) ----
+            private double DQ(List<MqlRates> s, int k, int field)
+            {
+                if (s == null || k < 0 || k >= s.Count) return 0.0;
+                if (field == 0) return s[k].Open;
+                if (field == 1) return s[k].High;
+                if (field == 2) return s[k].Low;
+                return s[k].Close;
+            }
+
+            private DateTime DQTime(List<MqlRates> s, int k)
+            {
+                if (s == null || k < 0 || k >= s.Count) return Unix0;
+                return s[k].Time;
+            }
+
+            private int DQCount(List<MqlRates> s) { return (s == null) ? 0 : s.Count; }
+
+            private int DQBarShift(List<MqlRates> s, DateTime t)
+            {
+                if (s == null) return -1;
+                for (int k = 0; k < s.Count; k++)
+                    if (s[k].Time == t) return k;
+                for (int k = 0; k < s.Count; k++)
+                    if (s[k].Time <= t) return k;   // inexact: bar containing t
+                return -1;
+            }
+
+            private SymCtx SMC15_Ctx(string sym)
+            {
+                int si = FindCtxBySymbol(sym);
+                if (si < 0 || si >= g_symCount) return null;
+                return g_ctx[si];
+            }
+
+            // Median closed-bar span of the doctrine series (any configured TF).
+            private double SMC15_DocSecs(SymCtx S)
+            {
+                if (S == null || S.mDoc == null || S.mDoc.Count < 6) return 600.0;
+                List<double> spans = new List<double>();
+                for (int k = 1; k <= 5; k++)
+                {
+                    double d = (S.mDoc[k].Time - S.mDoc[k + 1].Time).TotalSeconds;
+                    if (d > 0) spans.Add(d);
+                }
+                if (spans.Count == 0) return 600.0;
+                spans.Sort();
+                return spans[spans.Count / 2];
+            }
+
+            // Prior completed Mon-Sun week high/low from the D1 lease (PWH/PWL).
+            private void SMC15_PriorWeek(SymCtx S, ref double hi, ref double lo)
+            {
+                hi = 0.0; lo = 0.0;
+                if (S == null || S.d1 == null || S.d1.Count < 6) return;
+                DateTime now = TimeCurrent();
+                int backToMonday = ((int)now.DayOfWeek + 6) % 7;   // Monday = 0
+                DateTime weekStart = now.Date.AddDays(-backToMonday);
+                DateTime prevStart = weekStart.AddDays(-7);
+                double h = 0.0, l = 0.0;
+                for (int k = 1; k < S.d1.Count; k++)
+                {
+                    DateTime bt = S.d1[k].Time;
+                    if (bt < prevStart) break;
+                    if (bt >= weekStart) continue;
+                    if (h <= 0.0 || S.d1[k].High > h) h = S.d1[k].High;
+                    if (l <= 0.0 || S.d1[k].Low < l) l = S.d1[k].Low;
+                }
+                hi = h; lo = l;
+            }
+
+            private string SMC15_Version() { return "SMC Doctrine Engine v3.16 (13 modules, codes 25-36)"; }
+
+            private void SMC15_Log(int code, string sym, string msg)
+            {
+                if (!InpSMC15_Verbose) return;
+                _log.Print("[SMC15|" + code + "|" + sym + "] " + msg);
+            }
+
+            private string SMC15_PoolTag(int k)
+            {
+                switch (k)
+                {
+                    case (int)SMC15_POOL_KIND.POOL_PDH: return "PDH";
+                    case (int)SMC15_POOL_KIND.POOL_PDL: return "PDL";
+                    case (int)SMC15_POOL_KIND.POOL_PWH: return "PWH";
+                    case (int)SMC15_POOL_KIND.POOL_PWL: return "PWL";
+                    case (int)SMC15_POOL_KIND.POOL_ASIA_H: return "ASIA_H";
+                    case (int)SMC15_POOL_KIND.POOL_ASIA_L: return "ASIA_L";
+                    case (int)SMC15_POOL_KIND.POOL_EQH: return "EQH";
+                    case (int)SMC15_POOL_KIND.POOL_EQL: return "EQL";
+                }
+                return "?";
+            }
+
+            // MQL5:2244.
+            private int SMC15_GmtOff()
+            {
+                DateTime now = TimeCurrent();
+                if (g_smc15OffT <= Unix0 || (now - g_smc15OffT).TotalSeconds >= 60)
+                {
+                    g_smc15OffT = now;
+                    if (InpSMC15_UTCOffset <= -99)
+                    {
+                        int autoOff = (int)MqlMath.MathRound((TimeTradeServer() - TimeGMT()).TotalSeconds / 3600.0);
+                        if (autoOff >= -14 && autoOff <= 14) g_smc15Off = autoOff;
+                        else if (g_smc15Off == 0 && InpSMC15_Verbose)
+                            _log.Print("[SMC15] auto UTC offset unresolved yet (" + autoOff + ") - will retry");
+                    }
+                    else
+                        g_smc15Off = InpSMC15_UTCOffset;
+                }
+                return g_smc15Off;
+            }
+
+            // MQL5:2263.
+            private bool SMC15_HourInWindow(int h, int a, int b)
+            {
+                if (a == b) return false;
+                if (a < b) return (h >= a && h < b);
+                return (h >= a || h < b);
+            }
+
+            // MQL5:2270.
+            private int SMC15_ServerHour()
+            {
+                return MqlTime.TimeToStruct(TimeCurrent()).Hour;
+            }
+
+            // MQL5:2278. Kill Zone bounds in SERVER hours.
+            private void SMC15_KZWindow(bool london, ref int a, ref int b)
+            {
+                int off = ((SMC15_GmtOff() % 24) + 24) % 24;
+                if (london)
+                { a = (InpSMC15_LondonKZStart + off + 24) % 24; b = (InpSMC15_LondonKZEnd + off + 24) % 24; }
+                else
+                { a = (InpSMC15_NYKZStart + off + 24) % 24; b = (InpSMC15_NYKZEnd + off + 24) % 24; }
+            }
+
+            private bool SMC15_InLondonKZ()
+            {
+                int a = 0, b = 0;
+                SMC15_KZWindow(true, ref a, ref b);
+                return SMC15_HourInWindow(SMC15_ServerHour(), a, b);
+            }
+
+            private bool SMC15_InNYKZ()
+            {
+                int a = 0, b = 0;
+                SMC15_KZWindow(false, ref a, ref b);
+                return SMC15_HourInWindow(SMC15_ServerHour(), a, b);
+            }
+
+            private bool SMC15_InKillZone() { return (SMC15_InLondonKZ() || SMC15_InNYKZ()); }
+
+            // MQL5:2304. Manual true-range ATR (no handle lifecycle).
+            private double SMC15_ATR(List<MqlRates> s, int period)
+            {
+                if (period < 1) return 0.0;
+                if (DQCount(s) < period + 3) return 0.0;
+                double sum = 0.0; int cnt = 0;
+                for (int i = 1; i <= period; i++)
+                {
+                    double h = DQ(s, i, 1), l = DQ(s, i, 2), pc = DQ(s, i + 1, 3);
+                    if (h <= 0.0 || l <= 0.0 || pc <= 0.0) continue;
+                    double tr = MqlMath.MathMax(h - l, MqlMath.MathMax(MqlMath.MathAbs(h - pc), MqlMath.MathAbs(l - pc)));
+                    sum += tr; cnt++;
+                }
+                return (cnt > 0 ? sum / cnt : 0.0);
+            }
+
+            // MQL5:10512. v4.56 [P2.4]: per-class doctrine TF (leases resolve it).
+            private TimeFrame SMC15_TF(int si)
+            {
+                if (InpFXTFEnable && si >= 0 && si < ElsConstants.MAX_SYMBOLS && si < g_symCount &&
+                    g_ctx[si].cls == ENUM_SYM_CLASS.SYM_FX)
+                    return InpFXDoctrineTF;
+                return InpSMC15_DoctrineTF;
+            }
+
+            // MQL5:2349. 4.1 Trading-TF structure: fractal swings on the newest
+            // confirmable doctrine bar (reads S.mDoc - the leased doctrine TF).
+            private void SMC15_UpdateSwingsTF(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                List<MqlRates> s = S.mDoc;
+                int side = MqlMath.MathMax(1, InpSMC15_SwingBars);
+                int k = side + 1;
+                if (DQCount(s) < k + side + 2) return;
+                double hh = DQ(s, k, 1), ll = DQ(s, k, 2);
+                DateTime tt = DQTime(s, k);
+                if (hh > 0.0)
+                {
+                    bool isH = true;
+                    for (int j = 1; j <= side && isH; j++)
+                        if (!(DQ(s, k - j, 1) < hh && DQ(s, k + j, 1) < hh)) isH = false;
+                    if (isH && tt > SMC15_states[si].lastSwingHighT)
+                    { SMC15_states[si].lastSwingHigh = hh; SMC15_states[si].lastSwingHighT = tt; SMC15_states[si].hasSwingHigh = true; }
+                }
+                if (ll > 0.0)
+                {
+                    bool isL = true;
+                    for (int j = 1; j <= side && isL; j++)
+                        if (!(DQ(s, k - j, 2) > ll && DQ(s, k + j, 2) > ll)) isL = false;
+                    if (isL && tt > SMC15_states[si].lastSwingLowT)
+                    { SMC15_states[si].lastSwingLow = ll; SMC15_states[si].lastSwingLowT = tt; SMC15_states[si].hasSwingLow = true; }
+                }
+            }
+
+            // MQL5:2373. 4.1 BOS on the doctrine TF; IDM = pullback extreme of
+            // the impulse leg (inducement level for the OB validator).
+            private void SMC15_UpdateBOSTF(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                List<MqlRates> d = S.mDoc;
+                double c = DQ(d, 1, 3);
+                if (c <= 0.0) return;
+                if (SMC15_states[si].hasSwingHigh && SMC15_states[si].lastSwingHigh > 0.0 && c > SMC15_states[si].lastSwingHigh)
+                {
+                    SMC15_states[si].bosDir = 1;
+                    SMC15_states[si].hasSwingHigh = false;
+                    int sb = DQBarShift(d, SMC15_states[si].lastSwingHighT);
+                    if (sb > 1)
+                    {
+                        double m = double.MaxValue;
+                        for (int i = 1; i < sb; i++) { double lv = DQ(d, i, 2); if (lv > 0.0 && lv < m) m = lv; }
+                        if (m < double.MaxValue) { SMC15_states[si].idmLevel = m; SMC15_states[si].idmValid = true; }
+                    }
+                    else SMC15_states[si].idmValid = false;
+                }
+                if (SMC15_states[si].hasSwingLow && SMC15_states[si].lastSwingLow > 0.0 && c < SMC15_states[si].lastSwingLow)
+                {
+                    SMC15_states[si].bosDir = -1;
+                    SMC15_states[si].hasSwingLow = false;
+                    int sb = DQBarShift(d, SMC15_states[si].lastSwingLowT);
+                    if (sb > 1)
+                    {
+                        double m = -double.MaxValue;
+                        for (int i = 1; i < sb; i++) { double hv = DQ(d, i, 1); if (hv > 0.0 && hv > m) m = hv; }
+                        if (m > -double.MaxValue) { SMC15_states[si].idmLevel = m; SMC15_states[si].idmValid = true; }
+                    }
+                    else SMC15_states[si].idmValid = false;
+                }
+            }
+
+            // MQL5:2405. 4.11 + 4.3 HTF structure bias + dealing range /
+            // equilibrium (reads S.mHtf - the leased doctrine HTF).
+            private void SMC15_UpdateHTF(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                List<MqlRates> ht = S.mHtf;
+                DateTime h0 = DQTime(ht, 0);
+                if (h0 <= Unix0 || h0 == SMC15_states[si].lastHTFBar) return;
+                SMC15_states[si].lastHTFBar = h0;
+                int side = MqlMath.MathMax(2, InpSMC15_SwingBars);
+                int k = side + 1;
+                if (DQCount(ht) < k + side + 2) return;
+                double hh = DQ(ht, k, 1), ll = DQ(ht, k, 2);
+                DateTime tt = DQTime(ht, k);
+                if (hh > 0.0)
+                {
+                    bool isH = true;
+                    for (int j = 1; j <= side && isH; j++)
+                        if (!(DQ(ht, k - j, 1) < hh && DQ(ht, k + j, 1) < hh)) isH = false;
+                    if (isH && tt > SMC15_states[si].htfSwingHighT)
+                    {
+                        SMC15_states[si].htfSwingHigh = hh; SMC15_states[si].htfSwingHighT = tt; SMC15_states[si].htfHasSwingHigh = true;
+                        SMC15_states[si].rangeHigh = hh;
+                    }
+                }
+                if (ll > 0.0)
+                {
+                    bool isL = true;
+                    for (int j = 1; j <= side && isL; j++)
+                        if (!(DQ(ht, k - j, 2) > ll && DQ(ht, k + j, 2) > ll)) isL = false;
+                    if (isL && tt > SMC15_states[si].htfSwingLowT)
+                    {
+                        SMC15_states[si].htfSwingLow = ll; SMC15_states[si].htfSwingLowT = tt; SMC15_states[si].htfHasSwingLow = true;
+                        SMC15_states[si].rangeLow = ll;
+                    }
+                }
+                if (SMC15_states[si].rangeHigh > 0.0 && SMC15_states[si].rangeLow > 0.0 &&
+                    SMC15_states[si].rangeHigh > SMC15_states[si].rangeLow)
+                {
+                    SMC15_states[si].rangeEQ = (SMC15_states[si].rangeHigh + SMC15_states[si].rangeLow) / 2.0;
+                    SMC15_states[si].rangeValid = true;
+                }
+                double c = DQ(ht, 1, 3);
+                if (c > 0.0)
+                {
+                    if (SMC15_states[si].htfHasSwingHigh && c > SMC15_states[si].htfSwingHigh)
+                    {
+                        SMC15_states[si].htfHasSwingHigh = false; SMC15_states[si].htfBosDir = 1;
+                        if (SMC15_states[si].htfBias != (int)SMC15_BIAS.SMC15_BIAS_BULL)
+                        { SMC15_states[si].htfBias = (int)SMC15_BIAS.SMC15_BIAS_BULL; SMC15_Log(ElsConstants.SMC15_C_HTF_BIAS, sym, "HTF bias -> BULL (BOS up)"); }
+                    }
+                    if (SMC15_states[si].htfHasSwingLow && c < SMC15_states[si].htfSwingLow)
+                    {
+                        SMC15_states[si].htfHasSwingLow = false; SMC15_states[si].htfBosDir = -1;
+                        if (SMC15_states[si].htfBias != (int)SMC15_BIAS.SMC15_BIAS_BEAR)
+                        { SMC15_states[si].htfBias = (int)SMC15_BIAS.SMC15_BIAS_BEAR; SMC15_Log(ElsConstants.SMC15_C_HTF_BIAS, sym, "HTF bias -> BEAR (BOS down)"); }
+                    }
+                }
+            }
+
+            // MQL5:2468. Premium/discount of a price inside the dealing range
+            // (2% equilibrium band; fail-safe neutral without a valid range).
+            private int SMC15_PDOf(double price, int si)
+            {
+                if (!SMC15_states[si].rangeValid) return (int)SMC15_PD.SMC15_PD_EQ;
+                double hi = SMC15_states[si].rangeHigh, lo = SMC15_states[si].rangeLow, eq = SMC15_states[si].rangeEQ;
+                double band = 0.02 * (hi - lo);
+                if (band <= 0.0) return (int)SMC15_PD.SMC15_PD_EQ;
+                if (price < eq - band) return (int)SMC15_PD.SMC15_PD_DISCOUNT;
+                if (price > eq + band) return (int)SMC15_PD.SMC15_PD_PREMIUM;
+                return (int)SMC15_PD.SMC15_PD_EQ;
+            }
+
+            // MQL5:2478. 4.4 Daily/weekly/Asian pool slots (prices refresh every
+            // update; swept flags reset only on a new day). W1 comes from the D1
+            // lease via SMC15_PriorWeek (no W1 lease exists).
+            private void SMC15_UpdateDailyPools(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                double pwh = 0.0, pwl = 0.0;
+                SMC15_PriorWeek(S, ref pwh, ref pwl);
+                SMC15_states[si].pools[0].kind = (int)SMC15_POOL_KIND.POOL_PDH; SMC15_states[si].pools[0].price = DQ(S.d1, 1, 1);
+                SMC15_states[si].pools[1].kind = (int)SMC15_POOL_KIND.POOL_PDL; SMC15_states[si].pools[1].price = DQ(S.d1, 1, 2);
+                SMC15_states[si].pools[2].kind = (int)SMC15_POOL_KIND.POOL_PWH; SMC15_states[si].pools[2].price = pwh;
+                SMC15_states[si].pools[3].kind = (int)SMC15_POOL_KIND.POOL_PWL; SMC15_states[si].pools[3].price = pwl;
+                SMC15_states[si].pools[4].kind = (int)SMC15_POOL_KIND.POOL_ASIA_H; SMC15_states[si].pools[4].price = (SMC15_states[si].asiaValid ? SMC15_states[si].asiaHigh : 0.0);
+                SMC15_states[si].pools[5].kind = (int)SMC15_POOL_KIND.POOL_ASIA_L; SMC15_states[si].pools[5].price = (SMC15_states[si].asiaValid ? SMC15_states[si].asiaLow : 0.0);
+            }
+
+            // Live bid for the cluster scan (0.0 when the symbol is unreachable).
+            private double SMC15_Bid(string sym)
+            {
+                try
+                {
+                    Symbol sy = SafeGetSymbol(sym);
+                    if (sy != null) return sy.Bid;
+                }
+                catch { }
+                return 0.0;
+            }
+
+            // MQL5:2488. 4.5 Equal-high/low clusters: local extremes (2 bars
+            // each side) with >= 1 ATR-tolerance touch; nearest EQH above /
+            // EQL below the bid win slots 6/7.
+            private void SMC15_UpdateClusters(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                List<MqlRates> s = S.mDoc;
+                int L = InpSMC15_ClusterLookback;
+                if (L < 10 || DQCount(s) < L + 4) return;
+                double atr = SMC15_ATR(s, 14);
+                if (atr <= 0.0) return;
+                double tol = atr * InpSMC15_EqTolATR;
+                double bid = SMC15_Bid(sym);
+                if (bid <= 0.0) bid = DQ(s, 1, 3);
+                if (bid <= 0.0) return;
+                double bestH = 0.0, bestL = 0.0;
+                for (int i = 2; i < L - 1; i++)
+                {
+                    double h = DQ(s, i, 1);
+                    if (h > 0.0 && h > DQ(s, i - 1, 1) && h > DQ(s, i - 2, 1) &&
+                        h >= DQ(s, i + 1, 1) && h >= DQ(s, i + 2, 1))
+                    {
+                        int cnt = 0;
+                        for (int j = 2; j < L - 1; j++)
+                        { if (j == i) continue; double h2 = DQ(s, j, 1); if (h2 > 0.0 && MqlMath.MathAbs(h2 - h) <= tol) cnt++; }
+                        if (cnt >= 1 && h > bid && (bestH == 0.0 || h < bestH)) bestH = h;
+                    }
+                    double l = DQ(s, i, 2);
+                    if (l > 0.0 && l < DQ(s, i - 1, 2) && l < DQ(s, i - 2, 2) &&
+                        l <= DQ(s, i + 1, 2) && l <= DQ(s, i + 2, 2))
+                    {
+                        int cnt = 0;
+                        for (int j = 2; j < L - 1; j++)
+                        { if (j == i) continue; double l2 = DQ(s, j, 2); if (l2 > 0.0 && MqlMath.MathAbs(l2 - l) <= tol) cnt++; }
+                        if (cnt >= 1 && l < bid && (bestL == 0.0 || l > bestL)) bestL = l;
+                    }
+                }
+                SMC15_states[si].pools[6].kind = (int)SMC15_POOL_KIND.POOL_EQH; SMC15_states[si].pools[6].price = bestH;
+                SMC15_states[si].pools[7].kind = (int)SMC15_POOL_KIND.POOL_EQL; SMC15_states[si].pools[7].price = bestL;
+            }
+
+            // MQL5:2524. 4.4 + 4.5 Sessions: day rollover resets the Asian range
+            // and all swept flags; each new H1 bar rebuilds the Asian range
+            // from today's H1 bars inside the Asian window (H1 lease).
+            private void SMC15_UpdateSessions(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                DateTime now = TimeCurrent();
+                int day = now.Year * 1000 + now.DayOfYear;
+                bool newDay = (day != SMC15_states[si].dayStamp);
+                if (newDay)
+                {
+                    SMC15_states[si].dayStamp = day;
+                    SMC15_states[si].asiaHigh = 0.0; SMC15_states[si].asiaLow = 0.0; SMC15_states[si].asiaValid = false;
+                    SMC15_states[si].manipExtreme = 0.0; SMC15_states[si].manipValid = false;
+                    for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++)
+                    { SMC15_states[si].pools[k].swept = false; SMC15_states[si].pools[k].sweepTime = Unix0; }
+                }
+                DateTime h1 = DQTime(S.h1, 0);
+                if (h1 > Unix0 && h1 != SMC15_states[si].lastH1Bar)
+                {
+                    SMC15_states[si].lastH1Bar = h1;
+                    double ah = 0.0, al = 0.0;
+                    for (int i = 1; i <= 24; i++)
+                    {
+                        DateTime bt = DQTime(S.h1, i);
+                        if (bt <= Unix0) break;
+                        if (bt.Year * 1000 + bt.DayOfYear != day) break;
+                        if (SMC15_HourInWindow(bt.Hour, InpSMC15_AsiaStartH, InpSMC15_AsiaEndH))
+                        {
+                            double hhp = DQ(S.h1, i, 1), llp = DQ(S.h1, i, 2);
+                            if (hhp > 0.0 && (ah == 0.0 || hhp > ah)) ah = hhp;
+                            if (llp > 0.0 && (al == 0.0 || llp < al)) al = llp;
+                        }
+                    }
+                    if (ah > 0.0 && al > 0.0)
+                    {
+                        SMC15_states[si].asiaHigh = ah; SMC15_states[si].asiaLow = al; SMC15_states[si].asiaValid = true;
+                        SMC15_Log(ElsConstants.SMC15_C_ASIA_RANGE, sym, MqlString.StringFormat("Asian range {0} / {1}",
+                            MqlString.DoubleToString(al, S.digits), MqlString.DoubleToString(ah, S.digits)));
+                    }
+                    if (newDay) SMC15_UpdateClusters(sym, si);
+                }
+                SMC15_UpdateDailyPools(sym, si);
+            }
+
+            // MQL5:2572. 4.5 + 4.8 Pool sweep detection on the last closed
+            // doctrine bar + Power-of-3: an Asian-pool sweep during London
+            // marks manipulation done.
+            private void SMC15_CheckPoolSweeps(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                double bh = DQ(S.mDoc, 1, 1), bl = DQ(S.mDoc, 1, 2);
+                if (bh <= 0.0 || bl <= 0.0) return;
+                for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++)
+                {
+                    double price = SMC15_states[si].pools[k].price;
+                    if (price <= 0.0 || SMC15_states[si].pools[k].swept) continue;
+                    bool hit;
+                    if (k == (int)SMC15_POOL_KIND.POOL_PDH || k == (int)SMC15_POOL_KIND.POOL_PWH ||
+                        k == (int)SMC15_POOL_KIND.POOL_ASIA_H || k == (int)SMC15_POOL_KIND.POOL_EQH) hit = (bh >= price);
+                    else hit = (bl <= price);
+                    if (hit)
+                    {
+                        SMC15_states[si].pools[k].swept = true;
+                        SMC15_states[si].pools[k].sweepTime = DQTime(S.mDoc, 1);
+                        SMC15_Log(ElsConstants.SMC15_C_POOL_SWEPT, sym, MqlString.StringFormat("{0} swept @ {1}",
+                            SMC15_PoolTag(k), MqlString.DoubleToString(price, S.digits)));
+                        if ((k == (int)SMC15_POOL_KIND.POOL_ASIA_L || k == (int)SMC15_POOL_KIND.POOL_ASIA_H) && SMC15_InLondonKZ())
+                        { SMC15_states[si].manipExtreme = price; SMC15_states[si].manipValid = true; }
+                    }
+                }
+            }
+
+            // MQL5:2603. 4.x Doctrine-TF FVG tracker (no repaint): 3-candle gaps
+            // on CLOSED bars (A=3, C=1); a zone dies on a CLOSING trade-through
+            // of its far edge or by TF-bar age. Oldest evicted past the cap.
+            private void SMC15_UpdateFVGs(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                List<MqlRates> s = S.mDoc;
+                if (DQCount(s) < 5) return;
+                double aH = DQ(s, 3, 1), aL = DQ(s, 3, 2);
+                double cH = DQ(s, 1, 1), cL = DQ(s, 1, 2);
+                DateTime ct = DQTime(s, 1);
+                if (aH <= 0.0 || aL <= 0.0 || cH <= 0.0 || cL <= 0.0 || ct <= Unix0) return;
+                double nLo = 0.0, nHi = 0.0;
+                int nDir = 0;
+                if (aH < cL) { nLo = aH; nHi = cL; nDir = +1; }
+                else if (aL > cH) { nLo = cH; nHi = aL; nDir = -1; }
+                if (nDir != 0 && nHi > nLo)
+                {
+                    bool dup = false;
+                    for (int k = 0; k < SMC15_states[si].fvgCount && !dup; k++)
+                        if (SMC15_states[si].fvgT[k] == ct) dup = true;
+                    if (!dup)
+                    {
+                        if (SMC15_states[si].fvgCount >= ElsConstants.SMC15_FVG_MAX)
+                        {
+                            for (int k = 0; k < ElsConstants.SMC15_FVG_MAX - 1; k++)
+                            {
+                                SMC15_states[si].fvgLo[k] = SMC15_states[si].fvgLo[k + 1];
+                                SMC15_states[si].fvgHi[k] = SMC15_states[si].fvgHi[k + 1];
+                                SMC15_states[si].fvgDir[k] = SMC15_states[si].fvgDir[k + 1];
+                                SMC15_states[si].fvgT[k] = SMC15_states[si].fvgT[k + 1];
+                            }
+                            SMC15_states[si].fvgCount = ElsConstants.SMC15_FVG_MAX - 1;
+                        }
+                        int q = SMC15_states[si].fvgCount;
+                        SMC15_states[si].fvgLo[q] = nLo; SMC15_states[si].fvgHi[q] = nHi;
+                        SMC15_states[si].fvgDir[q] = nDir; SMC15_states[si].fvgT[q] = ct;
+                        SMC15_states[si].fvgCount++;
+                    }
+                }
+                // lifecycle: TF-bar expiry + close-through invalidation (compact).
+                double c1 = DQ(s, 1, 3);
+                double maxAgeSec = (double)InpIFVGHTFFVGMaxAge * SMC15_DocSecs(S);
+                int keep = 0;
+                for (int k = 0; k < SMC15_states[si].fvgCount; k++)
+                {
+                    bool live = true;
+                    if ((ct - SMC15_states[si].fvgT[k]).TotalSeconds > maxAgeSec) live = false;
+                    else if (c1 > 0.0)
+                    {
+                        if (SMC15_states[si].fvgDir[k] > 0 && c1 < SMC15_states[si].fvgLo[k]) live = false;
+                        if (SMC15_states[si].fvgDir[k] < 0 && c1 > SMC15_states[si].fvgHi[k]) live = false;
+                    }
+                    if (live)
+                    {
+                        if (keep != k)
+                        {
+                            SMC15_states[si].fvgLo[keep] = SMC15_states[si].fvgLo[k];
+                            SMC15_states[si].fvgHi[keep] = SMC15_states[si].fvgHi[k];
+                            SMC15_states[si].fvgDir[keep] = SMC15_states[si].fvgDir[k];
+                            SMC15_states[si].fvgT[keep] = SMC15_states[si].fvgT[k];
+                        }
+                        keep++;
+                    }
+                }
+                SMC15_states[si].fvgCount = keep;
+            }
+
+            // MQL5:2646. 4.1 IDM sweep tracking on registered zones (a swept
+            // IDM validates the OB; zones older than 3 days are consumed).
+            private void SMC15_UpdateZoneSweeps(string sym, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                int n = SMC15_zones.Count;
+                if (n == 0) return;
+                double bh = DQ(S.mDoc, 1, 1), bl = DQ(S.mDoc, 1, 2);
+                DateTime bt = DQTime(S.mDoc, 0);
+                if (bh <= 0.0 || bl <= 0.0 || bt <= Unix0) return;
+                double slack = SMC15_states[si].atrTF * InpSMC15_IDMSlackATR;
+                for (int z = 0; z < n; z++)
+                {
+                    if (SMC15_zones[z].consumed || SMC15_zones[z].symbol != sym) continue;
+                    if ((bt - SMC15_zones[z].created).TotalSeconds > 3 * 86400) { SMC15_zones[z].consumed = true; continue; }
+                    if (SMC15_zones[z].idmLevel > 0.0 && !SMC15_zones[z].idmSwept)
+                    {
+                        if (SMC15_zones[z].dir == (int)SMC15_DIR.SMC15_LONG && bl <= SMC15_zones[z].idmLevel - slack)
+                        {
+                            SMC15_zones[z].idmSwept = true;
+                            SMC15_Log(ElsConstants.SMC15_C_IDM_SWEPT, sym, MqlString.StringFormat("IDM {0} swept -> OB validated",
+                                MqlString.DoubleToString(SMC15_zones[z].idmLevel, S.digits)));
+                        }
+                        if (SMC15_zones[z].dir == (int)SMC15_DIR.SMC15_SHORT && bh >= SMC15_zones[z].idmLevel + slack)
+                        {
+                            SMC15_zones[z].idmSwept = true;
+                            SMC15_Log(ElsConstants.SMC15_C_IDM_SWEPT, sym, MqlString.StringFormat("IDM {0} swept -> OB validated",
+                                MqlString.DoubleToString(SMC15_zones[z].idmLevel, S.digits)));
+                        }
+                    }
+                }
+            }
+
+            // MQL5:2692. 4.10 Imbalance footprint check for a zone (an
+            // overlapping doctrine-TF FVG or a 1.5-ATR displacement leg).
+            private bool SMC15_ZoneHasImbalance(string sym, SMC15_DIR dir, double zh, double zl, double atr)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return false;
+                List<MqlRates> s = S.mDoc;
+                if (DQCount(s) < 16) return false;
+                for (int i = 1; i <= 10; i++)
+                {
+                    if (dir == SMC15_DIR.SMC15_LONG)
+                    {
+                        double bottom = DQ(s, i + 2, 1), top = DQ(s, i, 2);
+                        if (top > bottom && bottom <= zh && zl <= top) return true;
+                        double o = DQ(s, i, 0), c = DQ(s, i, 3), h = DQ(s, i, 1), l = DQ(s, i, 2);
+                        if (atr > 0.0 && (h - l) >= 1.5 * atr && c > o && l <= zh && h >= zl) return true;
+                    }
+                    else
+                    {
+                        double bottom = DQ(s, i, 2), top = DQ(s, i + 2, 1);
+                        if (top > bottom && bottom <= zh && zl <= top) return true;
+                        double o = DQ(s, i, 0), c = DQ(s, i, 3), h = DQ(s, i, 1), l = DQ(s, i, 2);
+                        if (atr > 0.0 && (h - l) >= 1.5 * atr && c < o && l <= zh && h >= zl) return true;
+                    }
+                }
+                return false;
+            }
+
+            // MQL5:2719. Zone registry lookup (symbol + dir + bounds, 3-point tol).
+            private int SMC15_FindZone(string sym, SMC15_DIR dir, double zoneHigh, double zoneLow)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                double tol = 3.0 * ((S != null && S.point > 0.0) ? S.point : 0.0);
+                if (tol <= 0.0) tol = 0.00001;
+                int n = SMC15_zones.Count;
+                for (int i = n - 1; i >= 0; i--)
+                {
+                    if (SMC15_zones[i].consumed) continue;
+                    if (SMC15_zones[i].symbol != sym || SMC15_zones[i].dir != (int)dir) continue;
+                    if (MqlMath.MathAbs(SMC15_zones[i].high - zoneHigh) <= tol && MqlMath.MathAbs(SMC15_zones[i].low - zoneLow) <= tol)
+                        return i;
+                }
+                return -1;
+            }
+
+            // MQL5:2738. 4.2 Zone classification at creation (FRESH push):
+            // IDM / imbalance / tier / P-D. Ring-capped registry.
+            private void SMC15_OnZoneCreated(string sym, SMC15_DIR dir, double zoneHigh, double zoneLow)
+            {
+                if (!InpSMC15_Enable) return;
+                if (zoneHigh <= zoneLow) return;
+                if (SMC15_FindZone(sym, dir, zoneHigh, zoneLow) >= 0) return;
+                int si = SMC15_StateIndex(sym);
+                SymCtx S = SMC15_Ctx(sym);
+                SMC15_ZoneVerdict v = new SMC15_ZoneVerdict();
+                v.symbol = sym; v.dir = (int)dir; v.high = zoneHigh; v.low = zoneLow;
+                v.created = (S != null) ? DQTime(S.mDoc, 0) : TimeCurrent();
+                v.consumed = false;
+                v.hasImbalance = SMC15_ZoneHasImbalance(sym, dir, zoneHigh, zoneLow, SMC15_states[si].atrTF);
+                v.idmLevel = 0.0; v.idmSwept = false;
+                if (SMC15_states[si].idmValid && SMC15_states[si].idmLevel > 0.0)
+                {
+                    double idm = SMC15_states[si].idmLevel;
+                    double span = zoneHigh - zoneLow;
+                    if (dir == SMC15_DIR.SMC15_LONG && idm <= zoneLow + 0.25 * span) v.idmLevel = idm;
+                    if (dir == SMC15_DIR.SMC15_SHORT && idm >= zoneHigh - 0.25 * span) v.idmLevel = idm;
+                }
+                if (v.idmLevel > 0.0) v.tier = (int)SMC15_TIER.SMC15_TIER_1;
+                else if (v.hasImbalance) v.tier = (int)SMC15_TIER.SMC15_TIER_2;
+                else v.tier = (int)SMC15_TIER.SMC15_TIER_3;
+                v.pdSide = SMC15_PDOf((zoneHigh + zoneLow) / 2.0, si);
+                int n = SMC15_zones.Count;
+                if (n < ElsConstants.SMC15_ZONE_CAP) SMC15_zones.Add(v);
+                else { SMC15_zones[SMC15_zoneNext] = v; SMC15_zoneNext = (SMC15_zoneNext + 1) % ElsConstants.SMC15_ZONE_CAP; }
+                SMC15_Log(ElsConstants.SMC15_C_TIER, sym, MqlString.StringFormat("zone {0} [{1}-{2}] -> T{3}  idm={4}  imb={5}",
+                    (dir == SMC15_DIR.SMC15_LONG ? "LONG" : "SHORT"),
+                    MqlString.DoubleToString(zoneLow, (S != null) ? S.digits : 5),
+                    MqlString.DoubleToString(zoneHigh, (S != null) ? S.digits : 5),
+                    MqlString.IntegerToString(v.tier),
+                    MqlString.DoubleToString(v.idmLevel, (S != null) ? S.digits : 5),
+                    (v.hasImbalance ? "Y" : "N")));
+            }
+
+            // MQL5:2770. 4.12 Nearest opposing liquidity pool (primary target
+            // magnet): nearest UNSWEPT pool wins, else nearest pool of any state.
+            private double SMC15_NearestOpposingPool(string sym, SMC15_DIR dir, double entry, int si)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                double pt = (S != null && S.point > 0.0) ? S.point : 0.0;
+                if (pt <= 0.0) pt = 0.00001;
+                double bestUnswept = 0.0, bestAny = 0.0;
+                for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++)
+                {
+                    double p = SMC15_states[si].pools[k].price;
+                    if (p <= 0.0) continue;
+                    if (dir == SMC15_DIR.SMC15_LONG && p > entry + pt)
+                    {
+                        if (!SMC15_states[si].pools[k].swept && (bestUnswept == 0.0 || p < bestUnswept)) bestUnswept = p;
+                        if (bestAny == 0.0 || p < bestAny) bestAny = p;
+                    }
+                    if (dir == SMC15_DIR.SMC15_SHORT && p < entry - pt)
+                    {
+                        if (!SMC15_states[si].pools[k].swept && (bestUnswept == 0.0 || p > bestUnswept)) bestUnswept = p;
+                        if (bestAny == 0.0 || p > bestAny) bestAny = p;
+                    }
+                }
+                if (bestUnswept > 0.0) return bestUnswept;
+                return bestAny;
+            }
+
+            // MQL5:2797. 4.9 Nearest UNFILLED IFC (doctrine FVG) on the
+            // entry->target path (intermediate magnet; 0 = none).
+            private double SMC15_PathIFC(string sym, SMC15_DIR dir, double entry, double liqTarget)
+            {
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return 0.0;
+                List<MqlRates> s = S.mDoc;
+                int look = 40;
+                if (DQCount(s) < look + 4) return 0.0;
+                if (dir == SMC15_DIR.SMC15_LONG)
+                {
+                    double best = 0.0;
+                    for (int i = 1; i <= look; i++)
+                    {
+                        double bottom = DQ(s, i + 2, 1), top = DQ(s, i, 2);
+                        if (bottom <= 0.0 || top <= bottom) continue;
+                        double mn = double.MaxValue;
+                        for (int j = 1; j < i; j++) { double l = DQ(s, j, 2); if (l > 0.0 && l < mn) mn = l; }
+                        if (mn <= bottom) continue;
+                        if (bottom > entry && bottom < liqTarget && (best == 0.0 || bottom < best)) best = bottom;
+                    }
+                    return best;
+                }
+                double bestS = 0.0;
+                for (int i = 1; i <= look; i++)
+                {
+                    double top = DQ(s, i + 2, 2), bottom = DQ(s, i, 1);
+                    if (top <= 0.0 || top <= bottom) continue;
+                    double mx = -double.MaxValue;
+                    for (int j = 1; j < i; j++) { double h = DQ(s, j, 1); if (h > 0.0 && h > mx) mx = h; }
+                    if (mx >= top) continue;
+                    if (top < entry && top > liqTarget && (bestS == 0.0 || top > bestS)) bestS = top;
+                }
+                return bestS;
+            }
+
+            // MQL5:2832. 4.6 SMT-lite divergence: my fresh extreme unconfirmed
+            // by the partner. Partner resolves through the scanned universe;
+            // fail-safe false when absent (the documented neutral).
+            private bool SMC15_SMTDivergence(string sym, string partner, SMC15_DIR dir)
+            {
+                if (MqlString.StringLen(partner) == 0) return false;
+                SymCtx S = SMC15_Ctx(sym);
+                SymCtx P = SMC15_Ctx(partner);
+                if (S == null || P == null) return false;
+                int N = InpSMC15_SMTBars, W = InpSMC15_SMTWindow;
+                if (N < 5 || W < 1) return false;
+                if (DQCount(S.mDoc) < N + 2 || DQCount(P.mDoc) < N + 2) return false;
+                int myIdx = 0, parIdx = 0;
+                if (dir == SMC15_DIR.SMC15_LONG)
+                {
+                    double myV = double.MaxValue, parV = double.MaxValue;
+                    for (int i = 1; i <= N; i++)
+                    {
+                        double a = DQ(S.mDoc, i, 2); if (a > 0.0 && a < myV) { myV = a; myIdx = i; }
+                        double b = DQ(P.mDoc, i, 2); if (b > 0.0 && b < parV) { parV = b; parIdx = i; }
+                    }
+                    if (myIdx < 1 || myIdx > W) return false;
+                    return (parIdx - myIdx) > W;
+                }
+                double myV2 = -double.MaxValue, parV2 = -double.MaxValue;
+                for (int i = 1; i <= N; i++)
+                {
+                    double a = DQ(S.mDoc, i, 1); if (a > 0.0 && a > myV2) { myV2 = a; myIdx = i; }
+                    double b = DQ(P.mDoc, i, 1); if (b > 0.0 && b > parV2) { parV2 = b; parIdx = i; }
+                }
+                if (myIdx < 1 || myIdx > W) return false;
+                return (parIdx - myIdx) > W;
+            }
+
+            // MQL5:2864. 4.8 AMD distribution phase: manipulation done (Asian
+            // sweep in London) on the right side of entry, inside a kill zone.
+            private bool SMC15_IsDistribution(SMC15_DIR dir, double entry, int si)
+            {
+                if (!SMC15_states[si].manipValid) return false;
+                double mx = SMC15_states[si].manipExtreme;
+                if (mx <= 0.0) return false;
+                if (dir == SMC15_DIR.SMC15_LONG && !(mx < entry)) return false;
+                if (dir == SMC15_DIR.SMC15_SHORT && !(mx > entry)) return false;
+                return SMC15_InKillZone();
+            }
+
+            // MQL5:2877. 4.12 RR helper (computed & reported, not fixed).
+            private double SMC15_RR(double entry, double sl, double target, SMC15_DIR dir)
+            {
+                if (entry <= 0.0 || sl <= 0.0 || target <= 0.0) return 0.0;
+                if (dir == SMC15_DIR.SMC15_LONG)
+                { if (sl >= entry || target <= entry) return 0.0; return (target - entry) / (entry - sl); }
+                if (sl <= entry || target >= entry) return 0.0;
+                return (entry - target) / (sl - entry);
+            }
+
+            // MQL5:2891. Gate reset (passthrough defaults; tier 3 = unproven).
+            private void SMC15_ResetGate(SMC15_Gate g)
+            {
+                g.allowed = true; g.blockCode = 0; g.reason = "OK"; g.scoreAdjust = 0.0;
+                g.tier = (int)SMC15_TIER.SMC15_TIER_3; g.idmSwept = false; g.pdSide = (int)SMC15_PD.SMC15_PD_EQ;
+                g.htfBias = (int)SMC15_BIAS.SMC15_BIAS_NONE; g.inKillZone = false; g.smtDivergence = false;
+                g.target = 0.0; g.ifcTarget = 0.0;
+            }
+
+            // MQL5:2899. THE GATE - call where a candidate signal is finalized
+            // (before scoring/order send). v3.16: the doctrine DEGRADES the
+            // score, it never vetoes - every former hard block is a bounded
+            // penalty inside the MaxScoreAdj budget. Returns the gate verdict
+            // (always allowed=true in v3.16) + score adjust + pool target + IFC.
+            private SMC15_Gate SMC15_GateEntry(string sym, SMC15_DIR dir, double entry, double zHigh, double zLow)
+            {
+                SMC15_Gate g = new SMC15_Gate();
+                SMC15_ResetGate(g);
+                if (!InpSMC15_Enable) return g;
+                int si = SMC15_StateIndex(sym);
+                int zi = SMC15_FindZone(sym, dir, zHigh, zLow);
+                if (zi < 0) { SMC15_OnZoneCreated(sym, dir, zHigh, zLow); zi = SMC15_FindZone(sym, dir, zHigh, zLow); }
+                int tier = (int)SMC15_TIER.SMC15_TIER_3;
+                double idmL = 0.0;
+                bool idmSwept = false, hasImb = false;
+                if (zi >= 0)
+                {
+                    tier = SMC15_zones[zi].tier; idmL = SMC15_zones[zi].idmLevel;
+                    idmSwept = SMC15_zones[zi].idmSwept; hasImb = SMC15_zones[zi].hasImbalance;
+                }
+                g.tier = tier; g.idmSwept = idmSwept;
+                //--- context
+                g.pdSide = SMC15_PDOf(entry, si);
+                bool pdAligned = (dir == SMC15_DIR.SMC15_LONG ? (g.pdSide == (int)SMC15_PD.SMC15_PD_DISCOUNT || g.pdSide == (int)SMC15_PD.SMC15_PD_EQ)
+                                                              : (g.pdSide == (int)SMC15_PD.SMC15_PD_PREMIUM || g.pdSide == (int)SMC15_PD.SMC15_PD_EQ));
+                g.htfBias = SMC15_states[si].htfBias;
+                bool biasAligned = (g.htfBias == (int)SMC15_BIAS.SMC15_BIAS_NONE) ? true
+                    : (dir == SMC15_DIR.SMC15_LONG ? g.htfBias == (int)SMC15_BIAS.SMC15_BIAS_BULL : g.htfBias == (int)SMC15_BIAS.SMC15_BIAS_BEAR);
+                g.inKillZone = SMC15_InKillZone();
+                g.smtDivergence = (InpSMC15_UseSMT ? SMC15_SMTDivergence(sym, InpSMC15_SMTPartner, dir) : false);
+                bool amdOK = (InpSMC15_UsePo3 ? SMC15_IsDistribution(dir, entry, si) : false);
+                int confl = 0;
+                if (pdAligned && SMC15_states[si].rangeValid) confl++;
+                if (g.inKillZone) confl++;
+                if (biasAligned && g.htfBias != (int)SMC15_BIAS.SMC15_BIAS_NONE) confl++;
+                if (g.smtDivergence) confl++;
+                if (amdOK) confl++;
+                //--- quality gates (soft penalties inside the budget)
+                if (InpSMC15_StrictImbalance && !hasImb)
+                { g.scoreAdjust -= ElsConstants.DOCTRINE_PEN_IMB; g.reason = "no imbalance footprint (soft)"; }
+                if (InpSMC15_UseIDM && idmL > 0.0 && !idmSwept)
+                { g.scoreAdjust -= ElsConstants.DOCTRINE_PEN_IDM; g.reason = "IDM not swept yet (soft)"; }
+                if (InpSMC15_UseTiers && tier == (int)SMC15_TIER.SMC15_TIER_3 && confl < InpSMC15_Tier3Confluences)
+                {
+                    g.scoreAdjust -= ElsConstants.DOCTRINE_PEN_T3;
+                    g.reason = MqlString.StringFormat("T3 confluences {0}/{1} (soft)",
+                        MqlString.IntegerToString(confl), MqlString.IntegerToString(InpSMC15_Tier3Confluences));
+                }
+                if (InpSMC15_UsePD && SMC15_states[si].rangeValid && !pdAligned)
+                {
+                    g.scoreAdjust -= ElsConstants.DOCTRINE_PEN_PD; g.reason = "wrong side of equilibrium (soft)";
+                    SMC15_Log(ElsConstants.SMC15_C_PD_STATE, sym, "penalized: " + g.reason);
+                }
+                if (InpSMC15_StructBias && g.htfBias != (int)SMC15_BIAS.SMC15_BIAS_NONE && !biasAligned)
+                { g.scoreAdjust -= ElsConstants.DOCTRINE_PEN_BIAS; g.reason = "counter HTF structure (soft)"; }
+                if (InpSMC15_UseSessions && !g.inKillZone)
+                { g.scoreAdjust -= ElsConstants.DOCTRINE_PEN_KZ; g.reason = "outside kill zones (soft)"; }
+                //--- bonuses (bounded, in-budget)
+                if (InpSMC15_UsePD && SMC15_states[si].rangeValid && pdAligned)
+                {
+                    double half = (SMC15_states[si].rangeHigh - SMC15_states[si].rangeLow) / 2.0;
+                    if (half > 0.0)
+                    {
+                        double depth = (dir == SMC15_DIR.SMC15_LONG ? (SMC15_states[si].rangeEQ - entry) / half
+                                                                   : (entry - SMC15_states[si].rangeEQ) / half);
+                        depth = MqlMath.MathMax(0.0, MqlMath.MathMin(1.0, depth));
+                        g.scoreAdjust += 5.0 * depth;
+                    }
+                }
+                if (InpSMC15_UseTiers)
+                { if (tier == (int)SMC15_TIER.SMC15_TIER_1) g.scoreAdjust += 5.0; else if (tier == (int)SMC15_TIER.SMC15_TIER_3) g.scoreAdjust -= 5.0; }
+                if (g.smtDivergence) { g.scoreAdjust += 5.0; SMC15_Log(ElsConstants.SMC15_C_SMT, sym, "SMT divergence confirmed"); }
+                if (amdOK) { g.scoreAdjust += 5.0; SMC15_Log(ElsConstants.SMC15_C_AMD, sym, "AMD distribution alignment"); }
+                double cap = (double)InpSMC15_MaxScoreAdj;
+                g.scoreAdjust = MqlMath.MathMax(-cap, MqlMath.MathMin(cap, g.scoreAdjust));
+                //--- targets
+                if (InpSMC15_UsePools) g.target = SMC15_NearestOpposingPool(sym, dir, entry, si);
+                if (InpSMC15_UseIFCTargets && g.target > 0.0)
+                {
+                    g.ifcTarget = SMC15_PathIFC(sym, dir, entry, g.target);
+                    if (g.ifcTarget > 0.0)
+                        SMC15_Log(ElsConstants.SMC15_C_IFC_TARGET, sym, MqlString.StringFormat("IFC magnet {0} before target {1}",
+                            MqlString.DoubleToString(g.ifcTarget, 5), MqlString.DoubleToString(g.target, 5)));
+                }
+                if (InpSMC15_Verbose)
+                    SMC15_Log(ElsConstants.SMC15_C_TIER, sym, MqlString.StringFormat("gate OK T{0} score{1} pd={2} kz={3} bias={4} tgt={5}",
+                        MqlString.IntegerToString(tier),
+                        (g.scoreAdjust >= 0.0 ? "+" : "") + MqlString.DoubleToString(g.scoreAdjust, 1),
+                        (g.pdSide == (int)SMC15_PD.SMC15_PD_DISCOUNT ? "D" : (g.pdSide == (int)SMC15_PD.SMC15_PD_PREMIUM ? "P" : "EQ")),
+                        (g.inKillZone ? "Y" : "N"),
+                        (g.htfBias == (int)SMC15_BIAS.SMC15_BIAS_BULL ? "BULL" : (g.htfBias == (int)SMC15_BIAS.SMC15_BIAS_BEAR ? "BEAR" : "-")),
+                        MqlString.DoubleToString(g.target, 5)));
+                SMC15_lastGate = g; SMC15_lastGateSym = sym; SMC15_lastGateTime = TimeCurrent();
+                return g;
+            }
+
+            // MQL5:2990. Per-bar doctrine engine update (self-throttling):
+            // no-ops unless a new doctrine-TF bar has formed.
+            private void SMC15_Update(string sym)
+            {
+                if (!InpSMC15_Enable) return;
+                if (MqlString.StringLen(sym) == 0) return;
+                int si = SMC15_StateIndex(sym);
+                SymCtx S = SMC15_Ctx(sym);
+                if (S == null) return;
+                DateTime t0 = DQTime(S.mDoc, 0);
+                if (t0 <= Unix0) return;
+                if (SMC15_states[si].lastTFBar == t0) return;
+                SMC15_states[si].lastTFBar = t0;
+                SMC15_states[si].atrTF = SMC15_ATR(S.mDoc, 14);
+                SMC15_UpdateSwingsTF(sym, si);
+                SMC15_UpdateBOSTF(sym, si);
+                SMC15_UpdateFVGs(sym, si);
+                SMC15_UpdateZoneSweeps(sym, si);
+                SMC15_CheckPoolSweeps(sym, si);
+                SMC15_UpdateSessions(sym, si);
+                SMC15_UpdateHTF(sym, si);
+            }
+
+            // MQL5:3013. Preflight (codes 25-36): bad doctrine inputs refuse to
+            // start the bot instead of failing per-candidate. The MQL5 _Symbol
+            // log context becomes the first scanned symbol (diagnostic only).
+            private bool SMC15_Preflight()
+            {
+                string ctxSym = (g_symCount > 0) ? g_ctx[0].sym : "-";
+                bool ok = true;
+                if (InpSMC15_AsiaStartH < 0 || InpSMC15_AsiaStartH > 23 ||
+                    InpSMC15_AsiaEndH < 1 || InpSMC15_AsiaEndH > 24 ||
+                    InpSMC15_AsiaStartH >= InpSMC15_AsiaEndH)
+                { ok = false; SMC15_Log(ElsConstants.SMC15_C_PREFLIGHT, ctxSym, "bad Asian window inputs"); }
+                if (InpSMC15_LondonKZStart >= InpSMC15_LondonKZEnd || InpSMC15_NYKZStart >= InpSMC15_NYKZEnd)
+                { ok = false; SMC15_Log(ElsConstants.SMC15_C_PREFLIGHT, ctxSym, "bad Kill Zone inputs"); }
+                if (InpSMC15_UTCOffset != -99 && (InpSMC15_UTCOffset < -14 || InpSMC15_UTCOffset > 14))
+                { ok = false; SMC15_Log(ElsConstants.SMC15_C_PREFLIGHT, ctxSym, "UTC offset out of range"); }
+                if (InpSMC15_SwingBars < 1 || InpSMC15_SwingBars > 10)
+                { ok = false; SMC15_Log(ElsConstants.SMC15_C_PREFLIGHT, ctxSym, "swing bars out of range"); }
+                if (InpSMC15_MaxScoreAdj < 0 || InpSMC15_MaxScoreAdj > 50)
+                { ok = false; SMC15_Log(ElsConstants.SMC15_C_PREFLIGHT, ctxSym, "score adjustment cap out of range"); }
+                if (InpSMC15_UseSMT && MqlString.StringLen(InpSMC15_SMTPartner) > 0)
+                {
+                    if (SafeGetSymbol(InpSMC15_SMTPartner) == null)
+                    { ok = false; SMC15_Log(ElsConstants.SMC15_C_PREFLIGHT, ctxSym, "SMT partner unavailable: " + InpSMC15_SMTPartner); }
+                }
+                SMC15_Log(ElsConstants.SMC15_C_PREFLIGHT, ctxSym, (ok ? "preflight OK" : "preflight FAILED"));
+                return ok;
+            }
+
+            // MQL5:3037. Doctrine init (called from ModuleInitD4).
+            private bool SMC15_Init()
+            {
+                if (!InpSMC15_Enable)
+                { _log.Print("[SMC15] master switch OFF - reproducing v3.14 behavior exactly"); return true; }
+                if (!SMC15_Preflight()) return false;
+                int off = SMC15_GmtOff();
+                _log.Print("[SMC15] " + SMC15_Version() + " active (modules 4.1-4.12, gates fail-safe)  UTC-off " +
+                    (InpSMC15_UTCOffset <= -99 ? "auto" : "fixed") + "=" + MqlString.IntegerToString(off));
+                return true;
+            }
+        }
+
+    // ---- Engines/ScoreEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:22194. Causal-chain composition: anchor on the freshest live
+            // sweep track, then displacement (explicit edge, else temporal
+            // coherence), structure break, zone. Returns the chain length 0..5.
+            private int BuildEventChain(SymCtx S, int dir, DateTime now, ref int chainId,
+                out ulong outPool, out ulong outSweep, out ulong outDisp, out ulong outBreak,
+                out int outZone)
+            {
+                chainId = 0; outPool = 0; outSweep = 0; outDisp = 0; outBreak = 0; outZone = 0;
+                if (!InpChainDedupEnable) return 0;
+
+                int window = MqlMath.MathMax(InpSweepValidBars, InpSweepTrackBars);
+                int best = -1;
+                for (int m = 0; m < S.swTrackCount; m++)
+                {
+                    if (S.swTrack[m].dir != dir) continue;
+                    if (S.swTrack[m].state == (int)ENUM_SWEEP_STATE.SWST_NONE || S.swTrack[m].state == (int)ENUM_SWEEP_STATE.SWST_EXPIRED) continue;
+                    if (AgeBars(S.swTrack[m].tSweep, now) > window) continue;
+                    if (best < 0 || S.swTrack[m].tSweep > S.swTrack[best].tSweep) best = m;
+                }
+                DateTime t0 = Unix0;
+                if (best >= 0)
+                {
+                    outSweep = (ulong)S.swTrack[best].id;
+                    outPool = S.swTrack[best].pool_id;
+                    t0 = S.swTrack[best].tSweep;
+                    chainId = (int)MqlTime.ToUnix(t0);
+                }
+
+                int dIdx = -1;
+                for (int k = S.dispCount - 1; k >= 0; k--)
+                {
+                    if (!S.disps[k].active || S.disps[k].dir != dir) continue;
+                    if (InpEventGraphOn && outSweep > 0 && S.disps[k].assoc_sweep_id == outSweep)
+                    { dIdx = k; break; }
+                    if (t0 > Unix0 && S.disps[k].time >= t0 && AgeBars(t0, S.disps[k].time) <= ElsConstants.CHAIN_MAX_SPREAD)
+                    { dIdx = k; break; }
+                    if (t0 <= Unix0 && AgeBars(S.disps[k].time, now) <= 8)
+                    { dIdx = k; break; }
+                }
+                if (dIdx >= 0)
+                {
+                    outDisp = S.disps[dIdx].disp_id;
+                    if (chainId == 0) { t0 = S.disps[dIdx].time; chainId = (int)MqlTime.ToUnix(t0); }
+                }
+
+                for (int k = S.sbreakCount - 1; k >= 0; k--)
+                {
+                    if (!S.sbreak[k].active || S.sbreak[k].dir != dir) continue;
+                    if (InpEventGraphOn && outSweep > 0 && S.sbreak[k].assoc_sweep_id == outSweep)
+                    { outBreak = S.sbreak[k].break_id; break; }
+                    if (t0 > Unix0 && S.sbreak[k].time >= t0 &&
+                        AgeBars(t0, S.sbreak[k].time) <= ElsConstants.CHAIN_MAX_SPREAD)
+                    { outBreak = S.sbreak[k].break_id; break; }
+                }
+
+                if (InpEventGraphOn && outDisp > 0)
+                    for (int k = 0; k < S.zoneCount; k++)
+                    {
+                        if (S.zones[k].state == ENUM_ZONE_STATE.ZONE_FILLED || S.zones[k].state == ENUM_ZONE_STATE.ZONE_EXPIRED) continue;
+                        if (S.zones[k].dir != dir) continue;
+                        if (S.zones[k].origin_disp_id == outDisp)
+                        { outZone = S.zones[k].id; break; }
+                    }
+                if (outZone == 0 && t0 > Unix0)
+                    for (int k = 0; k < S.zoneCount; k++)
+                    {
+                        if (S.zones[k].state == ENUM_ZONE_STATE.ZONE_FILLED || S.zones[k].state == ENUM_ZONE_STATE.ZONE_EXPIRED) continue;
+                        if (S.zones[k].dir != dir) continue;
+                        if (S.zones[k].created >= t0 && AgeBars(t0, S.zones[k].created) <= ElsConstants.CHAIN_MAX_SPREAD)
+                        { outZone = S.zones[k].id; break; }
+                    }
+
+                int len = 0;
+                if (outPool > 0) len++;
+                if (outSweep > 0) len++;
+                if (outDisp > 0) len++;
+                if (outBreak > 0) len++;
+                if (outZone > 0) len++;
+                return len;
+            }
+
+            // MQL5:22282. Causal discount: the SAME market move must not earn
+            // independent full budgets in five factor buckets. The strongest
+            // chained factor keeps full weight; followers scale 75/60/50/50%.
+            private void ApplyChainDiscount(ConfluenceFactors f, int chainLen)
+            {
+                if (chainLen < 2) return;
+                double[] v = new double[5];
+                v[0] = f.sweep; v[1] = f.displacement; v[2] = f.structure; v[3] = f.fvg; v[4] = f.ob;
+                int[] idx = new int[5];
+                idx[0] = 0; idx[1] = 1; idx[2] = 2; idx[3] = 3; idx[4] = 4;
+                for (int a = 0; a < 4; a++)
+                    for (int b = a + 1; b < 5; b++)
+                        if (v[idx[b]] > v[idx[a]]) { int tmp = idx[a]; idx[a] = idx[b]; idx[b] = tmp; }
+                double[] disc = new double[5] { 1.00, 0.75, 0.60, 0.50, 0.50 };
+                double[] nf = new double[5];
+                for (int q = 0; q < 5; q++) nf[idx[q]] = v[idx[q]] * disc[q];
+                f.sweep = nf[0]; f.displacement = nf[1]; f.structure = nf[2]; f.fvg = nf[3]; f.ob = nf[4];
+            }
+
+            // MQL5:22303. Environment modifier (Layer B): bounded [0.75..1.25]
+            // multiplier from regime compatibility, session quality, volume regime,
+            // spread percentile and the fast/slow guard.
+            private double EnvironmentModifier(SymCtx S, ENUM_ARCHETYPE arch)
+            {
+                if (!InpEnvModifierEnable) return 1.0;
+                double m = 1.0;
+                if (InpRegimeEnable)
+                {
+                    bool cont = (arch == ENUM_ARCHETYPE.ARCH_BREAKOUT || arch == ENUM_ARCHETYPE.ARCH_FVG_RETEST || arch == ENUM_ARCHETYPE.ARCH_SESS_DISP);
+                    bool rev = (arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV || arch == ENUM_ARCHETYPE.ARCH_CHOCH_REV || arch == ENUM_ARCHETYPE.ARCH_OB_REJECT ||
+                                arch == ENUM_ARCHETYPE.ARCH_IFVG ||
+                                arch == ENUM_ARCHETYPE.ARCH_VA_REV);
+                    switch ((ENUM_REGIME)S.regime)
+                    {
+                        case ENUM_REGIME.REGIME_TRENDING: if (cont) m += 0.08; if (rev) m -= 0.06; break;
+                        case ENUM_REGIME.REGIME_RANGING: if (rev) m += 0.08; if (cont) m -= 0.06; break;
+                        case ENUM_REGIME.REGIME_EXPANSION: if (cont) m += 0.06; if (rev) m -= 0.10; break;
+                        case ENUM_REGIME.REGIME_CONTRACTION: if (cont) m -= 0.08; if (rev) m -= 0.02; break;
+                        case ENUM_REGIME.REGIME_TRANSITION: m -= 0.04; break;
+                        default: break;
+                    }
+                    if (S.regimePending) m -= 0.04;
+                }
+                if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_CORE) m += 0.05;
+                else if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_LOW) m -= 0.05;
+                if (S.volRegime == ENUM_VOLUME_REGIME.VOL_ELEVATED) m += 0.03;
+                else if (S.volRegime == ENUM_VOLUME_REGIME.VOL_THIN) m -= 0.03;
+                else if (S.volRegime == ENUM_VOLUME_REGIME.VOL_EXTREME) m -= 0.02;
+                if (S.spreadRingCount >= ElsConstants.SPREAD_RANK_MIN)
+                {
+                    if (S.spreadPctile >= 90) m -= 0.05;
+                    else if (S.spreadPctile >= 75) m -= 0.02;
+                    else if (S.spreadPctile <= 40) m += 0.03;
+                }
+                if (S.slowRange > 0.05)
+                {
+                    double fr = S.fastRange / S.slowRange;
+                    if (fr > 1.5 && (arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV || arch == ENUM_ARCHETYPE.ARCH_CHOCH_REV)) m -= 0.03;
+                    if (fr < 0.7 && arch == ENUM_ARCHETYPE.ARCH_BREAKOUT) m -= 0.03;
+                }
+                if (InpRegimeSoftGate)
+                {
+                    double compatEnv = RegimeCompatScore(S, arch);
+                    if (compatEnv < 0.75)
+                        m -= 0.10 * (1.0 - MqlMath.Clamp((compatEnv - 0.05) / 0.70, 0.0, 1.0));
+                }
+                return MqlMath.Clamp(m, ElsConstants.ENV_MOD_MIN_DFLT, ElsConstants.ENV_MOD_MAX_DFLT);
+            }
+
+            // MQL5:18939. SECTION 29: UNIFIED SCORE. Ten structural factors +
+            // D2/D3/D4/D6 indicator confluence, causal-chain composition, VWAP,
+            // FlowForge participation, archetype quality bonuses, M2/M3 sweep
+            // cross-links, environment modifier, contextual expectancy.
+            private void ScoreCandidate(SymCtx S, SetupCandidate c)
+            {
+                ConfluenceFactors f = new ConfluenceFactors();
+                DateTime now = TimeCurrent();
+                MarketEvent ev;
+
+                // factor 1: aligned liquidity sweep, freshness- and magnitude-weighted
+                if (FindEvent(S, c.dir > 0 ? ENUM_EVENT_TYPE.EV_SWEEP_SSL : ENUM_EVENT_TYPE.EV_SWEEP_BSL, c.dir, now, InpSweepValidBars, out ev))
+                {
+                    double age_ratio = (double)AgeBars(ev.time, now) / (double)MqlMath.MathMax(1, InpSweepValidBars);
+                    double fresh = 1.0 - MqlMath.Clamp(age_ratio, 0.0, 1.0);
+                    double mag = MqlMath.Clamp(ev.strength / 3.0, 0.0, 1.0);
+                    f.sweep = 15.0 * (0.45 + 0.35 * fresh + 0.20 * mag);
+                }
+
+                // factor 2: aligned displacement (quality-weighted blend)
+                if (FindEvent(S, c.dir > 0 ? ENUM_EVENT_TYPE.EV_DISP_UP : ENUM_EVENT_TYPE.EV_DISP_DN, c.dir, now, 8, out ev))
+                {
+                    double fresh = 1.0 - MqlMath.Clamp((double)AgeBars(ev.time, now) / 8.0, 0.0, 1.0);
+                    double mag = MqlMath.Clamp(ev.strength / 2.5, 0.0, 1.0);
+                    int di = DisplacementFindIndex(S, ev.time, c.dir);
+                    double dq = (di >= 0) ? S.disps[di].composite_score : 50.0;
+                    f.displacement = 15.0 * (0.35 + 0.25 * fresh + 0.15 * mag + 0.25 * (dq / 100.0));
+                }
+
+                // factor 3: structure (persistent aligned bias + fresh-break bonus)
+                if ((int)S.structState == (c.dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BULL : (int)ENUM_STRUCT_DIR.STRUCT_BEAR))
+                {
+                    f.structure = 8.0;
+                    if (S.freshEvtDir == c.dir && AgeBars(S.freshEvtTime, now) <= 15)
+                        f.structure += S.freshIsChoch ? 7.0 : 5.0;
+                }
+                else if (S.structState == ENUM_STRUCT_DIR.STRUCT_NEUTRAL)
+                    f.structure = 3.0;
+
+                // factor 4: aligned FVG zone (fresh preferred)
+                ZoneObject z;
+                if (GetZone(S, ENUM_ZONE_TYPE.ZONE_FVG, c.dir, InpFVGExpiryBars, now, out z))
+                {
+                    double age_ratio = (double)AgeBars(z.created, now) / (double)MqlMath.MathMax(1, InpFVGExpiryBars);
+                    double fresh = 1.0 - MqlMath.Clamp(age_ratio, 0.0, 1.0);
+                    f.fvg = (z.state == ENUM_ZONE_STATE.ZONE_RETESTED ? 8.0 : 10.0) * (0.70 + 0.30 * fresh);
+                }
+
+                // factor 5: aligned OB zone
+                if (GetZone(S, ENUM_ZONE_TYPE.ZONE_OB, c.dir, InpOBExpiryBars, now, out z))
+                    f.ob = (z.state == ENUM_ZONE_STATE.ZONE_RETESTED) ? 10.0 : 6.0;
+
+                // factor 6: HTF bias (soft: neutral still earns 4)
+                if ((int)S.htfBias == c.dir) f.htf = 10.0 * (0.70 + 0.10 * MqlMath.Clamp(S.htfStrength, 0.0, 3.0));
+                else if ((int)S.htfBias == (int)ENUM_HTF_BIAS.HTF_NEUTRAL) f.htf = 4.0;
+                f.htf = MqlMath.MathMin(f.htf, 10.0);
+
+                // factor 7: session quality (clock-scoped, shared)
+                if (S.isSyn) f.session = 5.0;
+                else if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_CORE) f.session = 10.0;
+                else if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_EXTENDED) f.session = 7.0;
+                else if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_LOW) f.session = 3.0;
+                else f.session = 0.0;
+
+                // factor 8: volume regime
+                if (S.volRegime == ENUM_VOLUME_REGIME.VOL_ELEVATED) f.volume = 8.0;
+                else if (S.volRegime == ENUM_VOLUME_REGIME.VOL_NORMAL) f.volume = 5.0;
+                else if (S.volRegime == ENUM_VOLUME_REGIME.VOL_EXTREME) f.volume = 4.0;
+                else f.volume = 2.0;
+
+                // factor 9: spread condition
+                double rel = (S.spreadBase > 0.0) ? (S.spreadPts / S.spreadBase) : 1.0;
+                if (rel <= 1.3) f.spread = 7.0;
+                else if (rel <= MqlMath.MathMax(1.5, InpSpreadSpikeMult)) f.spread = 4.0;
+                else f.spread = 1.0;
+
+                // factor 10: dynamic-indicator confluence (v3.16 D1-D6)
+                if (S.atrPctValid)
+                {
+                    if (S.atrPct >= 30 && S.atrPct <= 80) f.volume += 2.0;
+                    else if (S.atrPct < 20 || S.atrPct > 90) f.volume -= 2.0;
+                    f.volume = MqlMath.Clamp(f.volume, 0.0, 8.0);
+                }
+
+                if (S.bbwPctValid)
+                {
+                    if (S.bbwPct < ElsConstants.BBW_PCT_COMPRESS &&
+                        (c.arch == ENUM_ARCHETYPE.ARCH_BREAKOUT || c.arch == ENUM_ARCHETYPE.ARCH_SESS_DISP))
+                        f.structure += ElsConstants.BBW_BOOST_COMPRESS;
+                    if (S.bbwPct > ElsConstants.BBW_PCT_EXPAND && c.arch == ENUM_ARCHETYPE.ARCH_BREAKOUT)
+                        f.structure -= ElsConstants.BBW_PENALTY_EXPAND;
+                }
+
+                if (S.divBull && c.dir > 0 && AgeBars(S.divBullTime, now) <= ElsConstants.RSI_DIV_FRESH_BARS)
+                {
+                    if (c.arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV) f.sweep += ElsConstants.RSI_DIV_BOOST_SWP;
+                    else if (c.arch == ENUM_ARCHETYPE.ARCH_CHOCH_REV) f.structure += ElsConstants.RSI_DIV_BOOST_REV;
+                }
+                if (S.divBear && c.dir < 0 && AgeBars(S.divBearTime, now) <= ElsConstants.RSI_DIV_FRESH_BARS)
+                {
+                    if (c.arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV) f.sweep += ElsConstants.RSI_DIV_BOOST_SWP;
+                    else if (c.arch == ENUM_ARCHETYPE.ARCH_CHOCH_REV) f.structure += ElsConstants.RSI_DIV_BOOST_REV;
+                }
+
+                if (S.rsValid && c.arch == ENUM_ARCHETYPE.ARCH_BREAKOUT)
+                {
+                    if (c.dir > 0 && S.rsRatio >= ElsConstants.RS_LEAD_UP) f.structure += ElsConstants.RS_LEAD_BOOST;
+                    else if (c.dir < 0 && S.rsRatio <= ElsConstants.RS_LEAD_DN) f.structure += ElsConstants.RS_LEAD_BOOST;
+                }
+
+                // v4.0 [C]: causal-chain composition
+                int chainId = 0;
+                ulong gPool, gSweep, gDisp, gBreak;
+                int gZone;
+                int chainLen = BuildEventChain(S, c.dir, now, ref chainId, out gPool, out gSweep, out gDisp, out gBreak, out gZone);
+                ApplyChainDiscount(f, chainLen);
+
+                f.total = f.sweep + f.displacement + f.structure + f.fvg + f.ob
+                        + f.htf + f.session + f.volume + f.spread;
+                if (chainLen >= 2)
+                    f.total += ElsConstants.CHAIN_BONUS * MqlMath.MathMin(chainLen, 5);
+
+                // [D1] VWAP position vs the daily magnet
+                if (S.vwapDayValid && S.vwapDaySigma > 0.0 && S.m1.Count > 1)
+                {
+                    double vz = (S.m1[1].Close - S.vwapDay) / S.vwapDaySigma;
+                    if ((c.dir > 0 && vz > 0.0) || (c.dir < 0 && vz < 0.0))
+                        f.total += ElsConstants.VWAP_SCORE_ADJ;
+                    else if ((c.dir > 0 && vz < -ElsConstants.VWAP_SIGMA_NEUTRAL) ||
+                             (c.dir < 0 && vz > ElsConstants.VWAP_SIGMA_NEUTRAL))
+                        f.total -= ElsConstants.VWAP_SCORE_ADJ;
+                }
+
+                // v4.91 [FP]: FlowForge order-flow participation (neutral until D4c)
+                double fpAdj = FP_ScoreAdj(S, c.dir);
+                if (fpAdj != 0.0)
+                {
+                    f.total += fpAdj;
+                    if (fpAdj > 0.0)
+                        g_fpScoreAligned++;
+                    else
+                        g_fpScoreOpposed++;
+                }
+                else
+                    g_fpScoreNeutral++;
+
+                // v3.18: archetype-specific quality bonus (symmetric, zero at Q=0.5)
+                if (c.arch == ENUM_ARCHETYPE.ARCH_FVG_RETEST)
+                {
+                    ZoneObject zq;
+                    bool haveQ = (c.src_zone_id > 0 && GetZoneById(S, c.src_zone_id, out zq));
+                    if (!haveQ) haveQ = GetZone(S, ENUM_ZONE_TYPE.ZONE_FVG, c.dir, InpFVGMaxAgeBars, now, out zq);
+                    if (haveQ)
+                    {
+                        double q = (c.zone_q > 0.0) ? c.zone_q : FVGQualityScore(S, zq, c.dir);
+                        f.total += InpFVGQualityBoost * (2.0 * q - 1.0);
+                    }
+                }
+                else if (c.arch == ENUM_ARCHETYPE.ARCH_OB_REJECT)
+                {
+                    ZoneObject zo;
+                    bool haveO = (c.src_zone_id > 0 && GetZoneById(S, c.src_zone_id, out zo));
+                    if (!haveO) haveO = GetZone(S, ENUM_ZONE_TYPE.ZONE_OB, c.dir, InpOBExpiryBars, now, out zo);
+                    if (haveO)
+                    {
+                        double q = (c.zone_q > 0.0) ? c.zone_q : OBQualityScore(S, zo, c.dir);
+                        f.total += InpOBQualityBoost * (2.0 * q - 1.0);
+                    }
+                }
+                else if (c.arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV)
+                {
+                    double q = c.zone_q;
+                    if (q <= 0.0 && c.sweep_id > 0)
+                    {
+                        for (int mk = 0; mk < S.swTrackCount; mk++)
+                            if ((ulong)S.swTrack[mk].id == c.sweep_id)
+                            { q = SweepTrackQuality(S, S.swTrack[mk]); break; }
+                    }
+                    if (q <= 0.0)
+                    {
+                        MarketEvent swq;
+                        if (FindEvent(S, c.dir > 0 ? ENUM_EVENT_TYPE.EV_SWEEP_SSL : ENUM_EVENT_TYPE.EV_SWEEP_BSL, c.dir, now,
+                                      InpSweepValidBars, out swq))
+                            q = SweepQualityScore(S, swq);
+                    }
+                    if (q > 0.0)
+                        f.total += InpSweepQualityBoost * (2.0 * q - 1.0);
+                }
+                else if (c.arch == ENUM_ARCHETYPE.ARCH_IFVG)
+                {
+                    double q = c.zone_q;
+                    if (q > 0.0)
+                        f.total += InpFVGQualityBoost * (2.0 * q - 1.0);
+                }
+                else if (c.arch == ENUM_ARCHETYPE.ARCH_VA_REV)
+                {
+                    double q = c.zone_q;
+                    if (q > 0.0)
+                        f.total += InpVPQualityBoostV97 * (2.0 * q - 1.0);
+                }
+
+                // v4.0 [M2/M3 cross-links]: shared sweep classification
+                if (InpSweepFSMEnable)
+                {
+                    SweepClassOut sclx = new SweepClassOut();
+                    if (SweepClassify(S, c.dir, sclx))
+                    {
+                        if (c.arch == ENUM_ARCHETYPE.ARCH_BREAKOUT && sclx.cls == (int)ENUM_SWEEP_CLASS.SWCLS_BREAKOUT) f.structure += 5.0;
+                        if (c.arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV && sclx.cls == (int)ENUM_SWEEP_CLASS.SWCLS_REVERSAL) f.sweep += 4.0;
+                        if (c.arch == ENUM_ARCHETYPE.ARCH_CHOCH_REV && sclx.cls == (int)ENUM_SWEEP_CLASS.SWCLS_REVERSAL) f.sweep += 4.0;
+                        if (c.arch == ENUM_ARCHETYPE.ARCH_IFVG && sclx.cls == (int)ENUM_SWEEP_CLASS.SWCLS_REVERSAL) f.sweep += 4.0;
+                        if (c.sw_class == (int)ENUM_SWEEP_CLASS.SWCLS_NONE) c.sw_class = sclx.cls;
+                    }
+                }
+
+                // v4.0 [E]: two-layer unified score
+                double env = EnvironmentModifier(S, c.arch);
+                f.total = MqlMath.Clamp(f.total * env, 0.0, 100.0);
+
+                // v4.0 [P] + v4.20 [P2-10/11]: contextual expectancy, shrunk
+                c.pre_adj_score = f.total;
+                f.total += ContextualScoreAdj(S, c, f.total);
+                f.total = MqlMath.Clamp(f.total, 0.0, 100.0);
+
+                CopyFactors(c.factors, f);
+                c.score = f.total;
+                c.env_mod = env;
+                if (chainLen >= 2)
+                {
+                    c.chain_len = chainLen;
+                    if (chainId > 0) c.chain_id = chainId;
+                }
+                // v4.30 [P1-G]: AUTHORITATIVE graph attribution - detector-stamped
+                // edges WIN; the graph walk fills only the gaps.
+                if (c.pool_id == 0) c.pool_id = gPool;
+                if (c.sweep_id == 0) c.sweep_id = gSweep;
+                if (c.disp_id == 0) c.disp_id = gDisp;
+                if (c.break_id == 0) c.break_id = gBreak;
+                // --- POOL / HTF-liquidity intelligence (v4.92 [PoolTargets]) ---
+                SetupLiqClass(S, c);
+            }
+
+            // MQL5:19248. REQUIRED THRESHOLD - the layered admission bar a
+            // candidate's score must clear. Static session/regime/MTF/posture
+            // layers plus the learned tuners (session expectancy, temporal
+            // governor, probation), compatibility soft-gate, hard min/max clamp.
+            private double RequiredThreshold(ENUM_ARCHETYPE arch, SymCtx S)
+            {
+                double t = (InpThresholdMode == ENUM_THR_MODE.THR_FIXED) ? InpBaseScore : g_thresholdNow;
+                t += g_arch[(int)arch].thr_adj;   // bounded per-archetype adjustment
+                if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_CORE) t -= 3.0;
+                else if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_LOW && InpSessionMode != ENUM_SESS_MODE.SESS_ANYTIME)
+                    t += 7.0;
+                // v3.16 [D2]: ATR-percentile regime modulates the bar.
+                if (S.atrPctValid)
+                {
+                    if (S.atrPct > 70) t -= ElsConstants.ATR_THR_ADJ;
+                    else if (S.atrPct < 30) t += ElsConstants.ATR_THR_ADJ;
+                }
+                // v4.0 [R]: regime-aware threshold (selectivity, never prohibition).
+                if (InpRegimeEnable)
+                {
+                    bool cont = (arch == ENUM_ARCHETYPE.ARCH_BREAKOUT || arch == ENUM_ARCHETYPE.ARCH_FVG_RETEST || arch == ENUM_ARCHETYPE.ARCH_SESS_DISP);
+                    bool rev = (arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV || arch == ENUM_ARCHETYPE.ARCH_CHOCH_REV || arch == ENUM_ARCHETYPE.ARCH_OB_REJECT ||
+                                arch == ENUM_ARCHETYPE.ARCH_IFVG || arch == ENUM_ARCHETYPE.ARCH_VA_REV);
+                    if (S.regime == (int)ENUM_REGIME.REGIME_TRENDING && cont) t -= 2.0;
+                    else if (S.regime == (int)ENUM_REGIME.REGIME_RANGING && rev) t -= 2.0;
+                    else if (S.regime == (int)ENUM_REGIME.REGIME_EXPANSION && rev) t += 2.0;
+                    else if (S.regime == (int)ENUM_REGIME.REGIME_CONTRACTION) t += 4.0;
+                    if (S.regimePending) t += 3.0;
+                }
+                // v4.0 [T]: multi-TF conflict raises the bar softly (never blocks).
+                if (InpMTFEnable && S.mtfConflict && S.mtfAlignAbs < 40.0) t += 3.0;
+                // v4.0 [P]: operating posture (aggressive / balanced / defensive).
+                if (InpOpModeEnable)
+                {
+                    if (g_opMode == (int)ENUM_OP_MODE.OPMODE_AGGRESSIVE) t += ElsConstants.OPMODE_THR_AGG;
+                    else if (g_opMode == (int)ENUM_OP_MODE.OPMODE_DEFENSIVE) t += ElsConstants.OPMODE_THR_DEF;
+                }
+                // A5 fix (v3.10): session realized expectancy nudges the bar
+                // by at most +/- 2 once >= 12 closes exist. Always executed.
+                int sq = (int)g_sessQuality;
+                if (sq >= 0 && sq < 4 && g_sessTrades[sq] >= 12)
+                {
+                    double expR = g_sessSumR[sq] / (double)g_sessTrades[sq];
+                    t -= MqlMath.Clamp(expR * 4.0, -2.0, 2.0);
+                }
+                // v4.42 [FIX-3]: learned temporal offset.
+                t += TemporalGovOffset(S);
+                // v4.42 [FIX-5]: post-pause probation.
+                if (InpConsecProbation > 0 && g_probationLeft > 0)
+                    t += InpConsecProbThrAdj;
+                if (InpSymConsecMax > 0 && S.selfIdx >= 0 && S.selfIdx < ElsConstants.MAX_SYMBOLS &&
+                    g_symProbation[S.selfIdx] > 0)
+                    t += InpConsecProbThrAdj;
+                // A3 fix (v3.10): explicit London/NY overlap reward.
+                if (InpOverlapThrBonus > 0.0 && SessOverlapActive())
+                    t -= InpOverlapThrBonus;
+                // v4.20 [P0-1]: percentile compatibility raises the bar (bounded).
+                if (InpRegimeSoftGate)
+                {
+                    double compatThr = RegimeCompatScore(S, arch);
+                    if (compatThr < 0.75)
+                        t += 6.0 * (1.0 - MqlMath.Clamp((compatThr - 0.05) / 0.70, 0.0, 1.0));
+                }
+                return MqlMath.Clamp(t, InpThresholdMin, InpThresholdMax);
+            }
+
+            // MQL5:19332 (TierOf). Score -> tier against the live threshold.
+            private ENUM_TIER TierOf(double score, double thr)
+            {
+                if (score >= InpTierAPlusScore) return ENUM_TIER.TIER_APLUS;
+                if (score >= thr) return ENUM_TIER.TIER_A;
+                if (score >= thr - InpTierBOffset) return ENUM_TIER.TIER_B;
+                if (score >= thr - InpTierWatchOffset) return ENUM_TIER.TIER_WATCH;
+                return ENUM_TIER.TIER_NONE;
+            }
+
+            // MQL5:19542. VALIDATE - the execution-floor honesty gate. Floored
+            // risk, absurdly-tight-stop veto, the ONE RR floor (Relief / late-fire /
+            // sweep-band / hi-band admissions), target-room veto, geometry sanity.
+            private ENUM_REJECT ValidateCandidate(SymCtx S, SetupCandidate c)
+            {
+                double risk = EffectiveSLDist(S, c.entry_ref, c.sl_struct);
+                if (risk <= 0.0 || c.tp2_target <= 0.0) return ENUM_REJECT.REJ_STRUCTURE;
+                double atr = CandATR(S);
+                double spread_price = S.spreadPts * S.point;
+                if (risk < MqlMath.MathMax(3.0 * spread_price, 0.25 * atr)) return ENUM_REJECT.REJ_SPREAD;
+                // v4.43 [FIX-1]: the hard RR gate is the EXECUTION tolerance -
+                // the SAME number preflight check 7 and the trade-plan gate enforce.
+                double flCh7V68 = RRFloorFor(S);
+                if (c.rr < flCh7V68 - 0.001)
+                {
+                    // v4.56 [P1] relief + v4.62 [L1] late-fire + v4.64/v4.66 bands.
+                    if (!(InpRRReliefEnable && c.score >= InpRRReliefScore &&
+                          c.rr >= InpRRReliefBand * flCh7V68) &&
+                        !(c.lateFired && c.rr >= InpRRReliefBand * flCh7V68) &&
+                        !SweepBandAdmit(c, c.rr, flCh7V68) &&
+                        !HiScoreBandAdmit(c, c.rr, flCh7V68))
+                        return ENUM_REJECT.REJ_RR;
+                    if (SweepBandAdmit(c, c.rr)) g_awSweepBandArm++;
+                    if (HiScoreBandAdmit(c, c.rr)) g_awHiBandArm++;
+                    g_awRRReliefArm++;
+                }
+                // v4.0 [X]: target-liquidity room (realistic RR).
+                {
+                    string whyRoom = "";
+                    if (!TargetRoomOK(S, c, ref whyRoom))
+                    {
+                        if (whyRoom != "")
+                            DiagLog(ElsConstants.DIAG_INFO, S.sym, ArchetypeToString(c.arch) +
+                                (c.dir > 0 ? " BUY" : " SELL") + " target-room veto: " + whyRoom);
+                        return ENUM_REJECT.REJ_RR;
+                    }
+                }
+                if (c.dir > 0 && (c.sl_struct >= c.entry_ref || c.tp2_target <= c.entry_ref)) return ENUM_REJECT.REJ_STRUCTURE;
+                if (c.dir < 0 && (c.sl_struct <= c.entry_ref || c.tp2_target >= c.entry_ref)) return ENUM_REJECT.REJ_STRUCTURE;
+                return ENUM_REJECT.REJ_NONE;
+            }
+
+            // MQL5:10016. v4.64 [V64-3]: sweep-band admission - a scored sweep
+            // whose RR lands in [InpSweepBandV64 x floor, floor) still admits.
+            private bool SweepBandAdmit(SetupCandidate c, double rr, double floorV68)
+            {
+                double flSb = (floorV68 > 0.0) ? floorV68 : InpMinRRFloor;
+                return (InpSweepBandV64 > 0.0 &&
+                        c.arch == ENUM_ARCHETYPE.ARCH_SWEEP_REV &&
+                        c.score >= InpRRReliefScore &&
+                        rr > 0.0 && rr < flSb &&
+                        rr >= InpSweepBandV64 * flSb);
+            }
+
+            private bool SweepBandAdmit(SetupCandidate c, double rr)
+            {
+                return SweepBandAdmit(c, rr, 0.0);
+            }
+
+            // MQL5:10036. v4.66 [V66-3]: high-score band - STRICTLY incremental
+            // to the v4.56 relief band (geometry BELOW it only, sweeps excluded).
+            private bool HiScoreBandAdmit(SetupCandidate c, double rr, double floorV68)
+            {
+                double flHb = (floorV68 > 0.0) ? floorV68 : InpMinRRFloor;
+                return (InpHiBandEnableV66 &&
+                        InpHiBandRRV66 > 0.0 && InpHiBandRRV66 < 1.0 &&
+                        c.arch != ENUM_ARCHETYPE.ARCH_SWEEP_REV &&
+                        c.score >= InpHiBandScoreV66 &&
+                        rr > 0.0 && rr < InpRRReliefBand * flHb &&
+                        rr >= InpHiBandRRV66 * flHb);
+            }
+
+            private bool HiScoreBandAdmit(SetupCandidate c, double rr)
+            {
+                return HiScoreBandAdmit(c, rr, 0.0);
+            }
+
+            // v4.66 [V66-5/6/7] + v4.67 day-cap state. Clustered here (admission
+            // gate) rather than D4State - same partial class, zero difference.
+            private int g_dayKeyV66 = 0;         // MQL5: day key of the running daily book
+            private double g_daySumRV66 = 0.0;   // MQL5: running daily realized R
+            private bool g_dayCappedV66 = false; // MQL5: day cap tripped (entries halt)
+            private int g_v67DayCapResets = 0;   // MQL5:10108 midnight resets (ex-init)
+
+            // MQL5:10087. Day key YYYYMMDD in server time.
+            private int DayKeyV66(DateTime t)
+            {
+                return t.Year * 10000 + t.Month * 100 + t.Day;
+            }
+
+            // MQL5:10094. v4.67 [V67-1]: day-cap midnight refresh. Runs at the
+            // admission gate (and the close path in D7) so a capped day can
+            // NEVER outlive its own midnight (the v4.66 deadlock died here).
+            private void V67DayCapRefresh(DateTime nowT)
+            {
+                if (InpDayLossCapRV66 >= 0.0)
+                    return;
+                int dkV67 = DayKeyV66(nowT);
+                if (dkV67 != g_dayKeyV66)
+                {
+                    bool wasCapped = g_dayCappedV66;
+                    double prevR = g_daySumRV66;
+                    int prevKey = g_dayKeyV66;
+                    g_dayKeyV66 = dkV67;
+                    g_daySumRV66 = 0.0;
+                    g_dayCappedV66 = false;
+                    if (prevKey != 0)
+                        g_v67DayCapResets++;
+                    if (prevKey != 0 && wasCapped)
+                        DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat(
+                            "v4.67 DAY CAP RESET: day {0} closed at {1}R (capped) - day {2} begins clean, new entries re-enabled (the v4.66 deadlock died here)",
+                            MqlString.IntegerToString(prevKey), MqlString.DoubleToString(prevR, 2), MqlString.IntegerToString(dkV67)));
+                }
+            }
+
+            // MQL5:22647. TARGET ROOM - meaningful opposing liquidity inside
+            // the TP leg below the room floor vetoes the setup, unless
+            // trend-aligned regime or real displacement argues through it.
+            private bool TargetRoomOK(SymCtx S, SetupCandidate c, ref string why)
+            {
+                why = "";
+                if (!InpTargetRoomEnable) return true;
+                double risk = MqlMath.MathAbs(c.entry_ref - c.sl_struct);
+                if (risk <= 0.0 || c.tp2_target <= 0.0) return true;
+                double atr = CandATR(S);
+                double opp = 0.0;
+                double oppQ = 0.0;
+                int oppKind = -1;
+                // v4.20 [P0-3]: ONE liquidity universe (registry + SMC15 pools).
+                if (InpLiqRegistryOn && atr > 0.0)
+                {
+                    for (int k = 0; k < S.liqCount; k++)
+                    {
+                        if (!S.liq[k].active) continue;
+                        if (S.liq[k].liquidity_score < InpLiqMinScoreTrade) continue;
+                        if ((int)S.liq[k].state >= (int)ENUM_LIQ_LIFECYCLE.LIQ_LC_RAIDED) continue;
+                        bool between = (c.dir > 0)
+                            ? (S.liq[k].price > c.entry_ref && S.liq[k].price < c.tp2_target)
+                            : (S.liq[k].price < c.entry_ref && S.liq[k].price > c.tp2_target);
+                        if (!between) continue;
+                        if (opp == 0.0 || MqlMath.MathAbs(S.liq[k].price - c.entry_ref) < MqlMath.MathAbs(opp - c.entry_ref))
+                        {
+                            opp = S.liq[k].price;
+                            oppQ = S.liq[k].liquidity_score;
+                            oppKind = (int)S.liq[k].kind;
+                        }
+                    }
+                }
+                else
+                {
+                    // fail-safe: legacy swing-hierarchy aggregates.
+                    if (c.dir > 0 && S.liqAboveBest > c.entry_ref && S.liqAboveBest < c.tp2_target &&
+                        S.liqAboveQ >= ElsConstants.LIQ_QUAL_FLOOR + 15)
+                    { opp = S.liqAboveBest; oppQ = S.liqAboveQ; }
+                    if (c.dir < 0 && S.liqBelowBest > 0.0 && S.liqBelowBest < c.entry_ref &&
+                        S.liqBelowBest > c.tp2_target && S.liqBelowQ >= ElsConstants.LIQ_QUAL_FLOOR + 15)
+                    { opp = S.liqBelowBest; oppQ = S.liqBelowQ; }
+                }
+                if (opp <= 0.0) return true;
+                double roomR = MqlMath.MathAbs(opp - c.entry_ref) / risk;
+                double needR = InpTargetMinRoomR * InpMinRR;
+                if (roomR >= needR) return true;
+                // continuation evidence: aligned trending regime OR real displacement.
+                bool evTrend = (InpRegimeEnable && S.regime == ENUM_REGIME.REGIME_TRENDING &&
+                                S.structState == (c.dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BULL : (int)ENUM_STRUCT_DIR.STRUCT_BEAR));
+                bool evDisp = (c.factors.displacement >= 10.0);
+                if (evTrend || evDisp) return true;
+                why = MqlString.StringFormat("opposing pool {0}(q={1}) {2} at {3}R < {4}R needed",
+                    (oppKind >= 0 ? LiqKindTag((ENUM_LIQ_KIND)oppKind) : "liq"),
+                    MqlString.DoubleToString(oppQ, 0), PriceToStr(S, opp),
+                    MqlString.DoubleToString(roomR, 2), MqlString.DoubleToString(needR, 2));
+                return false;
+            }
+
+            // MQL5:22705. Zone identity lookup (doctrine receives the REAL zone).
+            private bool GetZoneById(SymCtx S, int id, out ZoneObject z)
+            {
+                z = new ZoneObject();
+                if (id <= 0) return false;
+                for (int k = 0; k < S.zoneCount; k++)
+                    if (S.zones[k].id == id)
+                    { z = S.zones[k]; return true; }
+                return false;
+            }
+
+            // MQL5:19434. COMMON TARGET MODEL. TP1 = 1R by construction; the RR
+            // gate is evaluated against TP2. Quality-weighted ranker over the
+            // pool registry, classic swing fail-safe, raw-anchor discovery
+            // guard, volatility clamp, counter-VWAP cap. Success = a structural
+            // target exists; tradability is decided downstream by Validate.
+            private bool SetCommonTargets(SymCtx S, SetupCandidate c, bool allow_fallback)
+            {
+                // v4.43 [FIX-1]: ONE risk definition everywhere (floored stop).
+                double risk_raw = MqlMath.MathAbs(c.entry_ref - c.sl_struct);
+                double risk = EffectiveSLDist(S, c.entry_ref, c.sl_struct);
+                if (risk <= 0.0) return false;
+                double min_t = c.entry_ref + (double)c.dir * risk * InpMinRR;
+                // v4.1 PATCH 1: quality-weighted target ranker.
+                double atr = CandATR(S);
+                double liq = 0.0;
+                ulong tgtPoolId = 0;
+                double tgtQual = 0.0;
+                int tgtTier = 0;
+                if (InpTargetRankerOn)
+                {
+                    // v4.20 [P0-3]: strict first, then the relaxed registry pass.
+                    liq = LiquidityRankTarget(S, c.dir, c.entry_ref, (atr > 0.0 ? atr : 1.0),
+                        risk * InpMinRR, 0.0, out tgtPoolId, out tgtQual, out tgtTier);
+                    if (liq <= 0.0)
+                        liq = LiquidityRankTarget(S, c.dir, c.entry_ref, (atr > 0.0 ? atr : 1.0),
+                            risk * InpMinRR, InpLiqMinScoreTrade, out tgtPoolId, out tgtQual, out tgtTier);
+                }
+                if (liq <= 0.0)
+                    liq = NearestLiquidityTarget(S, c.dir, min_t);
+                // v4.43 discovery guard: retry the classic search at the raw
+                // anchor before giving up (the honest RR below decides tradability).
+                if (liq <= 0.0 && risk > risk_raw * 1.0000001)
+                    liq = NearestLiquidityTarget(S, c.dir, c.entry_ref + (double)c.dir * risk_raw * InpMinRR);
+                S.liqLastTgtId = (int)tgtPoolId;
+                S.liqLastTgtQual = tgtQual;
+                c.target_pool_id = tgtPoolId;   // v4.30 [P1-G]: target edge on the graph
+                if (liq <= 0.0)
+                {
+                    if (!allow_fallback) return false;
+                    c.tp2_target = c.entry_ref + (double)c.dir * risk * 2.5;
+                }
+                else
+                    c.tp2_target = liq;
+                // v3 dynamic target clamp: volatility-scaled ceiling.
+                if (atr > 0.0)
+                {
+                    double tp_max = c.entry_ref + (double)c.dir * InpMaxTPATR * atr;
+                    if (c.dir > 0 && c.tp2_target > tp_max) c.tp2_target = tp_max;
+                    if (c.dir < 0 && c.tp2_target < tp_max) c.tp2_target = tp_max;
+                }
+                // v3.16 [D1]: TP2 capped at the daily VWAP magnet for
+                // counter-VWAP trades (only when the RR floor still holds).
+                if (S.vwapDayValid)
+                {
+                    bool counter_vwap = (c.dir > 0 && c.entry_ref < S.vwapDay && c.tp2_target > S.vwapDay) ||
+                                        (c.dir < 0 && c.entry_ref > S.vwapDay && c.tp2_target < S.vwapDay);
+                    if (counter_vwap)
+                    {
+                        double rr_cap = MqlMath.MathAbs(S.vwapDay - c.entry_ref) / risk;
+                        if (rr_cap >= InpMinRR - 0.001)
+                            c.tp2_target = S.vwapDay;
+                    }
+                }
+                c.rr = MqlMath.MathAbs(c.tp2_target - c.entry_ref) / risk;
+                c.invalidation = c.sl_struct;
+                return (c.tp2_target > 0.0);
+            }
+
+            // MQL5:19589. Fresh candidate: cleared shell + identity + birth stamp.
+            private void InitCandidate(SetupCandidate c, ENUM_ARCHETYPE arch, int dir)
+            {
+                ClearCandidate(c);
+                c.arch = arch;
+                c.dir = dir;
+                c.created = TimeCurrent();
+            }
+
+            // MQL5:19377. An ACTIVE same-key candidate already covers this slot.
+            private bool HasActiveCandidate(SymCtx S, ENUM_ARCHETYPE arch, int dir)
+            {
+                for (int k = 0; k < S.candCount; k++)
+                    if (S.cands[k].arch == arch && S.cands[k].dir == dir &&
+                        S.cands[k].state == ENUM_CAND_STATE.CAND_ACTIVE)
+                        return true;
+                return false;
+            }
+
+            // MQL5:19387. Admission into the per-symbol book: reuse a terminal
+            // same-key slot, else any terminal slot, else append, else evict
+            // the lowest-scored ACTIVE candidate (never silently dropped).
+            private void ReplaceOrAddCandidate(SymCtx S, SetupCandidate c)
+            {
+                g_drawDirty |= ElsConstants.DRAW_CANDS;
+                for (int k = 0; k < S.candCount; k++)
+                    if (S.cands[k].arch == c.arch && S.cands[k].dir == c.dir &&
+                        S.cands[k].state != ENUM_CAND_STATE.CAND_ACTIVE)
+                    { S.cands[k] = c; return; }
+                for (int k = 0; k < S.candCount; k++)
+                    if (S.cands[k].state != ENUM_CAND_STATE.CAND_ACTIVE)
+                    { S.cands[k] = c; return; }
+                if (S.candCount < ElsConstants.MAX_CANDIDATES)
+                { S.cands[S.candCount++] = c; return; }
+                int worst = 0;
+                for (int k = 1; k < S.candCount; k++)
+                    if (S.cands[k].score < S.cands[worst].score) worst = k;
+                S.cands[worst] = c;
+            }
+
+            // MQL5:19409. Per-archetype master switch (inputs; VA_REV needs VP).
+            private bool ArchEnabled(ENUM_ARCHETYPE arch)
+            {
+                switch (arch)
+                {
+                    case ENUM_ARCHETYPE.ARCH_SWEEP_REV: return InpEnableSweepRev;
+                    case ENUM_ARCHETYPE.ARCH_FVG_RETEST: return InpEnableFVGRetest;
+                    case ENUM_ARCHETYPE.ARCH_OB_REJECT: return InpEnableOBReject;
+                    case ENUM_ARCHETYPE.ARCH_BREAKOUT: return InpEnableBreakout;
+                    case ENUM_ARCHETYPE.ARCH_CHOCH_REV: return InpEnableChochRev;
+                    case ENUM_ARCHETYPE.ARCH_SESS_DISP: return InpEnableSessDisp;
+                    case ENUM_ARCHETYPE.ARCH_IFVG: return InpEnableIFVG;
+                    case ENUM_ARCHETYPE.ARCH_VA_REV: return (InpVPEnableV97 && InpVPArchEnableV97);
+                    default: return false;
+                }
+            }
+
+            // View-layer helpers (pure, no trading effect). RegimeToString lives
+            // in RegimeMtfEngine.cs (D3b port of MQL5:22711) - not duplicated here.
+            private string OpModeToString(int m)
+            {
+                if (m == (int)ENUM_OP_MODE.OPMODE_AGGRESSIVE) return "AGGRESSIVE";
+                if (m == (int)ENUM_OP_MODE.OPMODE_DEFENSIVE) return "DEFENSIVE";
+                return "BALANCED";
+            }
+
+            private string SweepClassToString(ENUM_SWEEP_CLASS c)
+            {
+                if (c == ENUM_SWEEP_CLASS.SWCLS_REVERSAL) return "REVERSAL";
+                if (c == ENUM_SWEEP_CLASS.SWCLS_BREAKOUT) return "BREAKOUT";
+                if (c == ENUM_SWEEP_CLASS.SWCLS_AMBIGUOUS) return "AMBIGUOUS";
+                return "NONE";
+            }
+
+            // MQL5:30822.
+            private string TierToString(ENUM_TIER t)
+            {
+                switch (t)
+                {
+                    case ENUM_TIER.TIER_NONE: return "NONE";
+                    case ENUM_TIER.TIER_WATCH: return "WATCH";
+                    case ENUM_TIER.TIER_B: return "B";
+                    case ENUM_TIER.TIER_A: return "A";
+                    case ENUM_TIER.TIER_APLUS: return "A+";
+                }
+                return "?";
+            }
+
+            // MQL5:30835.
+            private string ArchetypeToString(ENUM_ARCHETYPE a)
+            {
+                switch (a)
+                {
+                    case ENUM_ARCHETYPE.ARCH_NONE: return "NONE";
+                    case ENUM_ARCHETYPE.ARCH_SWEEP_REV: return "SWEEP_REV";
+                    case ENUM_ARCHETYPE.ARCH_FVG_RETEST: return "FVG_RETEST";
+                    case ENUM_ARCHETYPE.ARCH_OB_REJECT: return "OB_REJECT";
+                    case ENUM_ARCHETYPE.ARCH_BREAKOUT: return "BREAKOUT";
+                    case ENUM_ARCHETYPE.ARCH_CHOCH_REV: return "CHOCH_REV";
+                    case ENUM_ARCHETYPE.ARCH_SESS_DISP: return "SESS_DISP";
+                    case ENUM_ARCHETYPE.ARCH_IFVG: return "IFVG";
+                    case ENUM_ARCHETYPE.ARCH_VA_REV: return "VA_REV";
+                }
+                return "?";
+            }
+
+            // MQL5:30852.
+            private string RejectToString(ENUM_REJECT c)
+            {
+                switch (c)
+                {
+                    case ENUM_REJECT.REJ_NONE: return "NONE";
+                    case ENUM_REJECT.REJ_SESSION: return "SESSION";
+                    case ENUM_REJECT.REJ_SPREAD: return "SPREAD";
+                    case ENUM_REJECT.REJ_VOLUME: return "VOLUME";
+                    case ENUM_REJECT.REJ_NEWS: return "NEWS";
+                    case ENUM_REJECT.REJ_SCORE: return "SCORE";
+                    case ENUM_REJECT.REJ_RR: return "RR";
+                    case ENUM_REJECT.REJ_HTF: return "HTF";
+                    case ENUM_REJECT.REJ_STRUCTURE: return "STRUCTURE";
+                    case ENUM_REJECT.REJ_LIQUIDITY: return "LIQUIDITY";
+                    case ENUM_REJECT.REJ_STATE: return "STATE";
+                    case ENUM_REJECT.REJ_DD: return "DD";
+                    case ENUM_REJECT.REJ_CONSEC: return "CONSEC";
+                    case ENUM_REJECT.REJ_MARGIN: return "MARGIN";
+                    case ENUM_REJECT.REJ_EXPOSURE: return "EXPOSURE";
+                    case ENUM_REJECT.REJ_DUPLICATE: return "DUPLICATE";
+                    case ENUM_REJECT.REJ_DAILY_LIMIT: return "DAILY_LIMIT";
+                    case ENUM_REJECT.REJ_CAMPAIGN: return "CAMPAIGN";
+                    case ENUM_REJECT.REJ_BROKER: return "BROKER";
+                    case ENUM_REJECT.REJ_EXECUTION: return "EXECUTION";
+                    case ENUM_REJECT.REJ_MARKET_CLOSED: return "MARKET_CLOSED";
+                    case ENUM_REJECT.REJ_EXPIRED: return "EXPIRED";
+                    case ENUM_REJECT.REJ_INVALIDATED: return "INVALIDATED";
+                    case ENUM_REJECT.REJ_AT_BAN: return "AT_BAN";
+                    case ENUM_REJECT.REJ_KILL: return "KILL";
+                }
+                return "?";
+            }
+
+            // MQL5:30880. Short fixed-width archetype tags for dashboard rows.
+            private string ArchetypeShort(ENUM_ARCHETYPE a)
+            {
+                switch (a)
+                {
+                    case ENUM_ARCHETYPE.ARCH_SWEEP_REV: return "SWP-REV";
+                    case ENUM_ARCHETYPE.ARCH_FVG_RETEST: return "FVG-RST";
+                    case ENUM_ARCHETYPE.ARCH_OB_REJECT: return "OB-REJ";
+                    case ENUM_ARCHETYPE.ARCH_BREAKOUT: return "BREAK";
+                    case ENUM_ARCHETYPE.ARCH_CHOCH_REV: return "CHOCH";
+                    case ENUM_ARCHETYPE.ARCH_SESS_DISP: return "SESS-D";
+                }
+                return "-";
+            }
+
+            // MQL5 assigns the factors struct by value; C# ConfluenceFactors is
+            // a class, so the score breakdown is copied field-by-field into the
+            // candidate's pre-created object (never aliased to the scratch one).
+            private void CopyFactors(ConfluenceFactors dst, ConfluenceFactors src)
+            {
+                dst.sweep = src.sweep;
+                dst.displacement = src.displacement;
+                dst.structure = src.structure;
+                dst.fvg = src.fvg;
+                dst.ob = src.ob;
+                dst.htf = src.htf;
+                dst.session = src.session;
+                dst.volume = src.volume;
+                dst.spread = src.spread;
+                dst.total = src.total;
+            }
+        }
+
     // ---- Engines/SessionEngine.cs ----
         public partial class EliteLiquidityScalperProV3 : Robot
         {
@@ -6682,40 +10684,9 @@ namespace EliteLiquidityScalper
                 return 0.70 + 0.30 * MqlMath.Clamp((compat - 0.05) / 0.70, 0.0, 1.0);
             }
 
-            // MQL5:22210. v4.20 [P1-9]: EVENT-GRAPH CHAIN. Walks the origin edges
-            // zone -> disp -> sweep -> pool (each edge stamped deterministically
-            // at creation by DisplacementPublish / StampFVGOrigin / the sweep FSM
-            // adopter) and reports which links exist. Published journal hooks
-            // (GraphLog calls) stay owned by D10.
-            private void BuildEventChain(SymCtx S, int zoneIdx,
-                out bool hasDisp, out bool hasSweep, out bool hasPool,
-                out ulong outDispId, out ulong outSweepId, out ulong outPoolId)
-            {
-                hasDisp = false; hasSweep = false; hasPool = false;
-                outDispId = 0; outSweepId = 0; outPoolId = 0;
-                if (zoneIdx < 0 || zoneIdx >= S.zoneCount) return;
-                ulong dz = S.zones[zoneIdx].origin_disp_id;
-                if (dz == 0) return;
-                int di = -1;
-                for (int k = 0; k < S.dispCount; k++)
-                    if (S.disps[k].active && S.disps[k].disp_id == dz) { di = k; break; }
-                if (di < 0) return;
-                hasDisp = true;
-                outDispId = dz;
-                ulong sw = S.disps[di].assoc_sweep_id;
-                if (sw == 0) return;
-                int mi = -1;
-                for (int m = 0; m < S.swTrackCount; m++)
-                    if (S.swTrack[m].id == (int)sw) { mi = m; break; }
-                if (mi < 0) return;
-                hasSweep = true;
-                outSweepId = sw;
-                ulong pl = S.swTrack[mi].pool_id;
-                if (pl == 0) return;
-                if (LiquidityFindById(S, pl) < 0) return;
-                hasPool = true;
-                outPoolId = pl;
-            }
+            // SR-033 (D4a): the zone-anchored BuildEventChain stub that lived here
+            // did not match MQL5:22194 (sweep-anchored chain builder returning the
+            // chain length) and had no callers. The TRUE port owns ScoreEngine.cs.
         }
 
     // ---- Engines/StructureEngine.cs ----
@@ -7155,6 +11126,274 @@ namespace EliteLiquidityScalper
                     }
                 }
                 return false;
+            }
+        }
+
+    // ---- Engines/SweepIntelEngine.cs ----
+        public partial class EliteLiquidityScalperProV3 : Robot
+        {
+            // MQL5:19602. The candidate ATR: live engine value, LocalATR fallback.
+            private double CandATR(SymCtx S)
+            {
+                return (S.atr > 0.0) ? S.atr : LocalATR(S, 1, InpATRPeriod);
+            }
+
+            // MQL5:21907. Terminal classification of the freshest aligned sweep
+            // track: REVERSAL / BREAKOUT / AMBIGUOUS with 0..100 component scores.
+            // Returns false when no live track exists (fail-open: the caller falls
+            // back to the legacy event-window composition).
+            private bool SweepClassify(SymCtx S, int dir, SweepClassOut outp, int trackIdx = -1)
+            {
+                outp.cls = (int)ENUM_SWEEP_CLASS.SWCLS_NONE; outp.revP = 0.0; outp.accP = 0.0;
+                DateTime now = TimeCurrent();
+                int window = MqlMath.MathMax(InpSweepValidBars, InpSweepTrackBars);
+                int best = trackIdx;   // v4.31 [audit-3b]: the CALLER'S authoritative
+                                       // track (level-matched) wins when supplied.
+                if (best < 0 || best >= S.swTrackCount)
+                {
+                    best = -1;
+                    for (int m = 0; m < S.swTrackCount; m++)
+                    {
+                        if (S.swTrack[m].dir != dir) continue;
+                        if (S.swTrack[m].state == (int)ENUM_SWEEP_STATE.SWST_NONE || S.swTrack[m].state == (int)ENUM_SWEEP_STATE.SWST_EXPIRED) continue;
+                        if (AgeBars(S.swTrack[m].tSweep, now) > window) continue;
+                        if (best < 0 || S.swTrack[m].tSweep > S.swTrack[best].tSweep) best = m;
+                    }
+                }
+                else
+                {
+                    if (S.swTrack[best].dir != dir ||
+                        S.swTrack[best].state == (int)ENUM_SWEEP_STATE.SWST_NONE ||
+                        S.swTrack[best].state == (int)ENUM_SWEEP_STATE.SWST_EXPIRED ||
+                        AgeBars(S.swTrack[best].tSweep, now) > window)
+                        return false;                       // stale caller link: no verdict
+                }
+                if (best < 0) return false;
+                SweepTrack tk = S.swTrack[best];   // read-only below; no write-back needed
+
+                double revP;
+                switch ((ENUM_SWEEP_STATE)tk.state)
+                {
+                    case ENUM_SWEEP_STATE.SWST_RAIDED: revP = 25.0; break;
+                    case ENUM_SWEEP_STATE.SWST_RECLAIM_PENDING: revP = 45.0; break;
+                    case ENUM_SWEEP_STATE.SWST_RECLAIM_CONFIRMED: revP = 70.0; break;
+                    case ENUM_SWEEP_STATE.SWST_REACTION_CONFIRMED: revP = 90.0; break;
+                    case ENUM_SWEEP_STATE.SWST_BREAKOUT_ACCEPTED: revP = 5.0; break;
+                    case ENUM_SWEEP_STATE.SWST_FAILED: revP = 10.0; break;
+                    default: revP = 20.0; break;
+                }
+                int barsToReclaim = (tk.tReclaim > Unix0) ? AgeBars(tk.tSweep, tk.tReclaim) : 99;
+                revP += 15.0 * tk.liqClassW + 20.0 * tk.sweepQ;
+                if (tk.dispOpp) revP += 10.0;
+                if (tk.microBOS) revP += 10.0;
+                if (barsToReclaim <= 2) revP += 10.0;      // fast reclaim is informative
+                else if (barsToReclaim <= 5) revP += 5.0;
+                revP = MqlMath.Clamp(revP, 0.0, 100.0);
+
+                double accP = 40.0 * MqlMath.Clamp(tk.closesBeyond / 4.0, 0.0, 1.0)
+                            + 30.0 * MqlMath.Clamp(tk.maxBeyondATR / 1.0, 0.0, 1.0)
+                            + 20.0 * MqlMath.Clamp(tk.consecBeyond / 3.0, 0.0, 1.0);
+                if (tk.tReclaim <= Unix0) accP += 10.0;              // never even tried to reclaim
+                accP = MqlMath.Clamp(accP, 0.0, 100.0);
+
+                // v4.20 [P2-12]: learned context blend - the deterministic rule
+                // scores are nudged by the rich contextual statistics (shrunk,
+                // bounded +/- 12, fail-open below 60 combined samples).
+                if (InpSweepLearnBlend && InpStatsRichOn)
+                {
+                    int samples = 0;
+                    // v4.30 [P0-C]: SWEPT-side class. A dir>0 raid took SELL-SIDE
+                    // (below) liquidity - the statistics key is the class of the
+                    // liquidity actually raided, not the target side.
+                    int liqRev = -1;
+                    if (tk.pool_id > 0)
+                        for (int pk = 0; pk < S.liqCount && liqRev < 0; pk++)
+                            if (S.liq[pk].active && S.liq[pk].pool_id == tk.pool_id)
+                                liqRev = PoolLiqClass(S.liq[pk]);
+                    if (liqRev < 0) liqRev = (dir > 0) ? S.liqBelowClass : S.liqAboveClass;
+                    int liqBo = (dir > 0) ? S.liqAboveClass : S.liqBelowClass;
+                    double eRev = RichCtxExpectancy(ENUM_ARCHETYPE.ARCH_SWEEP_REV, S.regime, (int)g_sessQuality, dir,
+                                                    liqRev, -1, -1, -1, ref samples);
+                    if (samples >= 60)
+                    {
+                        revP += 12.0 * MqlMath.Clamp(eRev, -1.0, 1.0);
+                        revP = MqlMath.Clamp(revP, 0.0, 100.0);
+                    }
+                    double eBo = RichCtxExpectancy(ENUM_ARCHETYPE.ARCH_BREAKOUT, S.regime, (int)g_sessQuality, dir,
+                                                   liqBo, -1, -1, -1, ref samples);
+                    if (samples >= 60)
+                    {
+                        accP += 12.0 * MqlMath.Clamp(eBo, -1.0, 1.0);
+                        accP = MqlMath.Clamp(accP, 0.0, 100.0);
+                    }
+                }
+
+                outp.revP = revP;
+                outp.accP = accP;
+                if (tk.state == (int)ENUM_SWEEP_STATE.SWST_BREAKOUT_ACCEPTED || accP >= InpBOAcceptanceVeto)
+                    outp.cls = (int)ENUM_SWEEP_CLASS.SWCLS_BREAKOUT;
+                else if (revP >= 50.0 && accP <= InpBOAcceptanceVeto - 10.0)
+                    outp.cls = (int)ENUM_SWEEP_CLASS.SWCLS_REVERSAL;
+                else
+                    outp.cls = (int)ENUM_SWEEP_CLASS.SWCLS_AMBIGUOUS;
+
+                // journal classification CHANGES only (dedup, diagnostics channel)
+                if (outp.cls != tk.lastCls)
+                {
+                    S.swTrack[best].lastCls = outp.cls;
+                    DiagLog(ElsConstants.DIAG_INFO, S.sym, "sweep@" + PriceToStr(S, tk.level) +
+                        " class=" + SweepClassToString(outp.cls) +
+                        " rev=" + MqlString.DoubleToString(revP, 0) +
+                        " acc=" + MqlString.DoubleToString(accP, 0));
+                }
+                return true;
+            }
+
+            // MQL5:20286. v4.30 [P0-B]: AUTHORITATIVE sweep quality from the FSM
+            // track. Composition (sum 1.00): pierce 0.20, significance 0.20,
+            // creation quality 0.15, reclaim evidence 0.20, consequence 0.15,
+            // pool 0.10, with a -0.10 penalty for raids still unresolved.
+            private double SweepTrackQuality(SymCtx S, SweepTrack tk)
+            {
+                double q = 0.0;
+                q += 0.20 * MqlMath.Clamp(tk.depthATR / 2.0, 0.0, 1.0);
+                q += 0.20 * tk.liqClassW;
+                q += 0.15 * tk.sweepQ;
+                if (tk.tReclaim > Unix0)
+                {
+                    int barsToReclaim = AgeBars(tk.tSweep, tk.tReclaim);
+                    double speed = (barsToReclaim > 0)
+                                 ? MqlMath.Clamp(1.0 - (double)(barsToReclaim - 1) / 6.0, 0.0, 1.0)
+                                 : 1.0;
+                    double depth = MqlMath.Clamp(tk.reclaimATR / 0.50, 0.0, 1.0);
+                    q += 0.20 * MqlMath.Clamp(speed * (0.40 + 0.60 * depth), 0.0, 1.0);
+                }
+                if (tk.dispOpp) q += 0.09;
+                if (tk.microBOS) q += 0.06;
+                if (InpLiqRegistryOn && tk.pool_id > 0)
+                {
+                    bool foundPool = false;
+                    for (int pk = 0; pk < S.liqCount; pk++)
+                        if (S.liq[pk].active && S.liq[pk].pool_id == tk.pool_id)
+                        {
+                            q += 0.10 * MqlMath.Clamp(S.liq[pk].liquidity_score / 100.0, 0.0, 1.0);
+                            foundPool = true;
+                            break;
+                        }
+                    if (!foundPool) q += 0.05;
+                }
+                else
+                    q += 0.05;
+                if (tk.tReclaim <= Unix0 && tk.closesBeyond >= 2) q -= 0.10;
+                return MqlMath.Clamp(q, 0.0, 1.0);
+            }
+
+            // MQL5:20332. v3.18 [B1]: sweep quality engine (no-track fail-safe).
+            // 0..1 score: pierce 0.25, close-back 0.25, significance 0.25,
+            // kill-zone timing 0.15, structure reclaim 0.10.
+            private double SweepQualityScore(SymCtx S, MarketEvent sw)
+            {
+                if (sw.strength <= 0.0) return 0.5;
+                double atr = CandATR(S);
+                if (atr <= 0.0) return 0.5;
+
+                double q = 0.0;
+                q += 0.25 * MqlMath.Clamp(sw.strength / 2.0, 0.0, 1.0);
+
+                double curClose = (S.m1.Count > 1) ? S.m1[1].Close : 0.0;
+                double pierce = MqlMath.MathAbs(sw.aux - sw.level);
+                if (curClose > 0.0 && pierce > 0.0)
+                {
+                    double reclaim = (sw.dir > 0) ? (curClose - sw.aux) / pierce
+                                                  : (sw.aux - curClose) / pierce;
+                    q += 0.25 * MqlMath.Clamp(reclaim, 0.0, 1.0);
+                }
+
+                if (SweepIsSignificant(S, sw, atr)) q += 0.25;
+
+                if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_CORE) q += 0.15;
+                else if (g_sessQuality == ENUM_SESSION_QUALITY.SESSION_EXTENDED) q += 0.07;
+
+                if (sw.dir > 0 && S.lastSLvalid && sw.level < S.lastSLprice) q += 0.10;
+                if (sw.dir < 0 && S.lastSHvalid && sw.level > S.lastSHprice) q += 0.10;
+
+                return MqlMath.Clamp(q, 0.0, 1.0);
+            }
+
+            // MQL5:19625. v3.18 [B4]: is the swept level structurally significant?
+            // Significant = within 0.15 ATR of any SMC15 liquidity pool or any M1
+            // swing with 2+ touches (equal highs / lows).
+            private bool SweepIsSignificant(SymCtx S, MarketEvent sw, double atr)
+            {
+                if (atr <= 0.0) return true;
+                double tol = 0.15 * atr;
+                int si = SMC15_StateIndex(S.sym);
+                if (si >= 0 && si < SMC15_states.Count)
+                    for (int k = 0; k < ElsConstants.SMC15_POOL_SLOTS; k++)
+                    {
+                        double p = SMC15_states[si].pools[k].price;
+                        if (p > 0.0 && MqlMath.MathAbs(p - sw.level) <= tol) return true;
+                    }
+                for (int k = 0; k < S.shCount; k++)
+                    if (S.sh[k].touches >= 2 && MqlMath.MathAbs(S.sh[k].price - sw.level) <= tol) return true;
+                for (int k = 0; k < S.slCount; k++)
+                    if (S.sl2[k].touches >= 2 && MqlMath.MathAbs(S.sl2[k].price - sw.level) <= tol) return true;
+                return false;
+            }
+
+            // MQL5:20371. v3.18 [B3]: post-sweep displacement confirmation.
+            // Within InpSweepConfirmBars bars after the sweep: a body >=
+            // InpDispBodyATR x ATR in the trade direction closing beyond the
+            // swept level by >= 0.10 ATR. Kills poke-through-and-drift-back.
+            private bool SweepDisplacementConfirmed(SymCtx S, MarketEvent sw, int dir)
+            {
+                double atr = CandATR(S);
+                if (atr <= 0.0) return false;
+
+                int n = S.m1.Count;
+                int swB = IBarShift(S, sw.time, false);
+                if (swB < 1) return false;
+
+                int back = MqlMath.MathMax(1, swB - InpSweepConfirmBars);
+                for (int k = swB - 1; k >= back; k--)
+                {
+                    if (k < 1 || k >= n) continue;
+                    bool dirOk = (dir > 0) ? (S.m1[k].Close > S.m1[k].Open)
+                                           : (S.m1[k].Close < S.m1[k].Open);
+                    if (!dirOk) continue;
+                    double body = MqlMath.MathAbs(S.m1[k].Close - S.m1[k].Open);
+                    if (body < InpDispBodyATR * atr) continue;
+                    if (dir > 0 && S.m1[k].Close > sw.level + 0.10 * atr) return true;
+                    if (dir < 0 && S.m1[k].Close < sw.level - 0.10 * atr) return true;
+                }
+                return false;
+            }
+
+            // MQL5:24262. Broker minimum-stop floor (ATR term + robust-spread term).
+            private double SLFloorDist(SymCtx S)
+            {
+                if (!InpUseSLFloor) return 0.0;
+                double floor_dist = 0.0;
+                double atr = CandATR(S);
+                if (InpSLFloorATRMult > 0.0 && atr > 0.0)
+                    floor_dist = MqlMath.MathMax(floor_dist, InpSLFloorATRMult * atr);
+                // v4.79 [V79-1]: the spread term uses the ROBUST spread -
+                // max(live, EMA base).
+                if (InpSLFloorSpreadXV79 > 0.0)
+                {
+                    double spread = S.tick.Ask - S.tick.Bid;
+                    if (S.spreadBase > 0.0) spread = MqlMath.MathMax(spread, S.spreadBase * S.point);
+                    if (spread > 0.0) floor_dist = MqlMath.MathMax(floor_dist, InpSLFloorSpreadXV79 * spread);
+                }
+                return floor_dist;
+            }
+
+            // MQL5:24282. v4.43 [FIX-1]: ONE risk definition everywhere.
+            private double EffectiveSLDist(SymCtx S, double entry_est, double sl_struct)
+            {
+                double dist = MqlMath.MathAbs(entry_est - sl_struct);
+                double fl = SLFloorDist(S);
+                return (fl > dist) ? fl : dist;
             }
         }
 
@@ -8208,10 +12447,12 @@ namespace EliteLiquidityScalper
                 S.atrFresh = false;
                 S.lastM1Bar = Unix0; S.lastM15Bar = Unix0; S.lastEngBar = Unix0;
                 S.lastM5Bar = Unix0; S.lastH1Bar = Unix0; S.lastH4Bar = Unix0; S.lastD1Bar = Unix0;   // D3b
+                S.lastDocBar = Unix0; S.lastHtfBar = Unix0;   // D4a
                 S.caughtUpBars = 0; S.skippedBars = 0;
                 S.evictedEvents = 0; S.evictedSwings = 0;
                 S.newM1 = false; S.newM15 = false;
                 S.newM5 = false; S.newH1 = false; S.newH4 = false; S.newD1 = false;   // D3b
+                S.newDoc = false; S.newHtf = false;   // D4a
                 S.rsiU = new double[0]; S.rsiD = new double[0]; S.rsiAnchor = DateTime.MinValue;   // D3b (SR-031)
                 S.warmupDone = false; S.dataOK = false;
                 S.staleSec = 0; S.lastDiag = "";
@@ -8393,6 +12634,7 @@ namespace EliteLiquidityScalper
                         "(" + S.sym + ") M5/H1/D1 lease failed - " +
                         "MTF bias degrades to fail-safe neutral, err=" + ex.Message);
                 }
+                D4LeaseDocBars(S);   // D4a: doctrine-TF + doctrine-HTF leases for SMC15
             }
 
             // Exact Wilder ATR over a newest-first bar list, evaluated at the last
@@ -8783,6 +13025,10 @@ namespace EliteLiquidityScalper
                     ref S.lastH4Bar, ref S.newH4, "h4_copy", 12);
                 RefreshTfSeries(S, si, _cBarsD1, ElsConstants.D1_HISTORY, S.d1,
                     ref S.lastD1Bar, ref S.newD1, "d1_copy", 2);
+                RefreshTfSeries(S, si, _cBarsDoc, ElsConstants.M15_HISTORY, S.mDoc,   // D4a
+                    ref S.lastDocBar, ref S.newDoc, "doc_copy", 12);
+                RefreshTfSeries(S, si, _cBarsHtf, ElsConstants.H1_HISTORY, S.mHtf,
+                    ref S.lastHtfBar, ref S.newHtf, "htf_copy", 12);
 
                 int atrPeriod = Math.Max(2, InpATRPeriod);
                 if (S.newM1 && S.atrH != MqlDefs.INVALID_HANDLE)
@@ -9585,14 +13831,20 @@ namespace EliteLiquidityScalper
             public List<MqlRates> h1; // D3b: H1 rates, series [0]=forming
             public List<MqlRates> h4; // D3b: H4 rates, series [0]=forming
             public List<MqlRates> d1; // D3b: D1 rates, series [0]=forming
+            public List<MqlRates> mDoc; // D4a: doctrine-TF rates, series [0]=forming
+            public List<MqlRates> mHtf; // D4a: doctrine-HTF rates, series [0]=forming
             public DateTime lastM5Bar; // D3b: last processed M5 bar time
             public DateTime lastH1Bar; // D3b: last processed H1 bar time
             public DateTime lastH4Bar; // D3b: last processed H4 bar time
             public DateTime lastD1Bar; // D3b: last processed D1 bar time
+            public DateTime lastDocBar; // D4a: last processed doctrine-TF bar time
+            public DateTime lastHtfBar; // D4a: last processed doctrine-HTF bar time
             public bool newM5; // D3b: new M5 bar this pass
             public bool newH1; // D3b: new H1 bar this pass
             public bool newH4; // D3b: new H4 bar this pass
             public bool newD1; // D3b: new D1 bar this pass
+            public bool newDoc; // D4a: new doctrine-TF bar this pass
+            public bool newHtf; // D4a: new doctrine-HTF bar this pass
             public double[] rsiU; // D3b (SR-031): Wilder avg-gain rows, -1 = empty
             public double[] rsiD; // D3b (SR-031): Wilder avg-loss rows, -1 = empty
             public DateTime rsiAnchor; // D3b (SR-031): m1[1].Time the cache was built on
@@ -9744,6 +13996,8 @@ namespace EliteLiquidityScalper
                 h1 = new List<MqlRates>();   // D3b
                 h4 = new List<MqlRates>();   // D3b
                 d1 = new List<MqlRates>();   // D3b
+                mDoc = new List<MqlRates>();   // D4a
+                mHtf = new List<MqlRates>();   // D4a
                 rsiU = new double[0];        // D3b (SR-031): sized by RsiCacheSync
                 rsiD = new double[0];        // D3b (SR-031)
                 rsiAnchor = DateTime.MinValue;   // D3b (SR-031)

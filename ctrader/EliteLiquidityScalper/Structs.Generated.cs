@@ -731,14 +731,20 @@ namespace EliteLiquidityScalper
         public List<MqlRates> h1; // D3b: H1 rates, series [0]=forming
         public List<MqlRates> h4; // D3b: H4 rates, series [0]=forming
         public List<MqlRates> d1; // D3b: D1 rates, series [0]=forming
+        public List<MqlRates> mDoc; // D4a: doctrine-TF rates, series [0]=forming
+        public List<MqlRates> mHtf; // D4a: doctrine-HTF rates, series [0]=forming
         public DateTime lastM5Bar; // D3b: last processed M5 bar time
         public DateTime lastH1Bar; // D3b: last processed H1 bar time
         public DateTime lastH4Bar; // D3b: last processed H4 bar time
         public DateTime lastD1Bar; // D3b: last processed D1 bar time
+        public DateTime lastDocBar; // D4a: last processed doctrine-TF bar time
+        public DateTime lastHtfBar; // D4a: last processed doctrine-HTF bar time
         public bool newM5; // D3b: new M5 bar this pass
         public bool newH1; // D3b: new H1 bar this pass
         public bool newH4; // D3b: new H4 bar this pass
         public bool newD1; // D3b: new D1 bar this pass
+        public bool newDoc; // D4a: new doctrine-TF bar this pass
+        public bool newHtf; // D4a: new doctrine-HTF bar this pass
         public double[] rsiU; // D3b (SR-031): Wilder avg-gain rows, -1 = empty
         public double[] rsiD; // D3b (SR-031): Wilder avg-loss rows, -1 = empty
         public DateTime rsiAnchor; // D3b (SR-031): m1[1].Time the cache was built on
@@ -890,6 +896,8 @@ namespace EliteLiquidityScalper
             h1 = new List<MqlRates>();   // D3b
             h4 = new List<MqlRates>();   // D3b
             d1 = new List<MqlRates>();   // D3b
+            mDoc = new List<MqlRates>();   // D4a
+            mHtf = new List<MqlRates>();   // D4a
             rsiU = new double[0];        // D3b (SR-031): sized by RsiCacheSync
             rsiD = new double[0];        // D3b (SR-031)
             rsiAnchor = DateTime.MinValue;   // D3b (SR-031)

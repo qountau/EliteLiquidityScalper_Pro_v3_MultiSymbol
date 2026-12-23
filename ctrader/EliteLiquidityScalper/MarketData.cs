@@ -612,10 +612,12 @@ namespace EliteLiquidityScalper
             S.atrFresh = false;
             S.lastM1Bar = Unix0; S.lastM15Bar = Unix0; S.lastEngBar = Unix0;
             S.lastM5Bar = Unix0; S.lastH1Bar = Unix0; S.lastH4Bar = Unix0; S.lastD1Bar = Unix0;   // D3b
+            S.lastDocBar = Unix0; S.lastHtfBar = Unix0;   // D4a
             S.caughtUpBars = 0; S.skippedBars = 0;
             S.evictedEvents = 0; S.evictedSwings = 0;
             S.newM1 = false; S.newM15 = false;
             S.newM5 = false; S.newH1 = false; S.newH4 = false; S.newD1 = false;   // D3b
+            S.newDoc = false; S.newHtf = false;   // D4a
             S.rsiU = new double[0]; S.rsiD = new double[0]; S.rsiAnchor = DateTime.MinValue;   // D3b (SR-031)
             S.warmupDone = false; S.dataOK = false;
             S.staleSec = 0; S.lastDiag = "";
@@ -797,6 +799,7 @@ namespace EliteLiquidityScalper
                     "(" + S.sym + ") M5/H1/D1 lease failed - " +
                     "MTF bias degrades to fail-safe neutral, err=" + ex.Message);
             }
+            D4LeaseDocBars(S);   // D4a: doctrine-TF + doctrine-HTF leases for SMC15
         }
 
         // Exact Wilder ATR over a newest-first bar list, evaluated at the last
@@ -1187,6 +1190,10 @@ namespace EliteLiquidityScalper
                 ref S.lastH4Bar, ref S.newH4, "h4_copy", 12);
             RefreshTfSeries(S, si, _cBarsD1, ElsConstants.D1_HISTORY, S.d1,
                 ref S.lastD1Bar, ref S.newD1, "d1_copy", 2);
+            RefreshTfSeries(S, si, _cBarsDoc, ElsConstants.M15_HISTORY, S.mDoc,   // D4a
+                ref S.lastDocBar, ref S.newDoc, "doc_copy", 12);
+            RefreshTfSeries(S, si, _cBarsHtf, ElsConstants.H1_HISTORY, S.mHtf,
+                ref S.lastHtfBar, ref S.newHtf, "htf_copy", 12);
 
             int atrPeriod = Math.Max(2, InpATRPeriod);
             if (S.newM1 && S.atrH != MqlDefs.INVALID_HANDLE)

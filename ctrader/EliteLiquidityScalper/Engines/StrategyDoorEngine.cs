@@ -1,6 +1,6 @@
 // D3b — STRATEGY-DOOR ENGINES (F-060 infra; §28 run-up facts).
-// Ports: RegimeCompatScore (MQL5:17782), RegimeSizeMult (MQL5:17835+),
-// BuildEventChain (MQL5:22210+).
+// Ports: RegimeCompatScore (MQL5:17782), RegimeSizeMult (MQL5:17835+).
+// (BuildEventChain moved to ScoreEngine.cs as the TRUE MQL5:22194 port, SR-033.)
 //
 // cTrader mappings: none (pure logic). Clamp lacks MQL5's `lo>hi -> v`
 // noop so inverted bounds (0,0 when InpBoMult=0/invalid handles) take the
@@ -65,39 +65,8 @@ namespace EliteLiquidityScalper
             return 0.70 + 0.30 * MqlMath.Clamp((compat - 0.05) / 0.70, 0.0, 1.0);
         }
 
-        // MQL5:22210. v4.20 [P1-9]: EVENT-GRAPH CHAIN. Walks the origin edges
-        // zone -> disp -> sweep -> pool (each edge stamped deterministically
-        // at creation by DisplacementPublish / StampFVGOrigin / the sweep FSM
-        // adopter) and reports which links exist. Published journal hooks
-        // (GraphLog calls) stay owned by D10.
-        private void BuildEventChain(SymCtx S, int zoneIdx,
-            out bool hasDisp, out bool hasSweep, out bool hasPool,
-            out ulong outDispId, out ulong outSweepId, out ulong outPoolId)
-        {
-            hasDisp = false; hasSweep = false; hasPool = false;
-            outDispId = 0; outSweepId = 0; outPoolId = 0;
-            if (zoneIdx < 0 || zoneIdx >= S.zoneCount) return;
-            ulong dz = S.zones[zoneIdx].origin_disp_id;
-            if (dz == 0) return;
-            int di = -1;
-            for (int k = 0; k < S.dispCount; k++)
-                if (S.disps[k].active && S.disps[k].disp_id == dz) { di = k; break; }
-            if (di < 0) return;
-            hasDisp = true;
-            outDispId = dz;
-            ulong sw = S.disps[di].assoc_sweep_id;
-            if (sw == 0) return;
-            int mi = -1;
-            for (int m = 0; m < S.swTrackCount; m++)
-                if (S.swTrack[m].id == (int)sw) { mi = m; break; }
-            if (mi < 0) return;
-            hasSweep = true;
-            outSweepId = sw;
-            ulong pl = S.swTrack[mi].pool_id;
-            if (pl == 0) return;
-            if (LiquidityFindById(S, pl) < 0) return;
-            hasPool = true;
-            outPoolId = pl;
-        }
+        // SR-033 (D4a): the zone-anchored BuildEventChain stub that lived here
+        // did not match MQL5:22194 (sweep-anchored chain builder returning the
+        // chain length) and had no callers. The TRUE port owns ScoreEngine.cs.
     }
 }
