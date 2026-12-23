@@ -35,8 +35,7 @@ namespace EliteLiquidityScalper
         partial void EE_OnPass(int si, SymCtx S);
         partial void AC_OnPass(int si, SymCtx S);
         partial void FP_OnPass(int si, SymCtx S);
-        partial void VP_OnPass(int si, SymCtx S);
-        partial void V501_OodFoldBar(int si, SymCtx S);
+                partial void V501_OodFoldBar(int si, SymCtx S);
         partial void DetectAllCandidates(SymCtx S);
         partial void ManagePositions(int si);
         partial void EvaluateCandidateTriggers(int si);

@@ -116,6 +116,8 @@ namespace EliteLiquidityScalper
             g_thresholdNow = MqlMath.Clamp(InpBaseScore, InpThresholdMin, InpThresholdMax);
             AC_ModuleInit();   // D4b: edge-book + breakout-subsystem state (+BrkInitReset)
             IFVG_ModuleInit(); // D4c: v5 inversion-engine state (regime/learn/submap/book registry)
+            VP_ModuleInit();   // D4d: VP registry + sensor telemetry reset (VP_Init builds engines)
+            VP_Init();         // D4d [VP hook 1]: session volume profile lifecycle (MQL5:15632; PART7 replays session tail if m1 empty)
             V68ParseInit();
             if (!SMC15_Init())
             {
@@ -130,6 +132,7 @@ namespace EliteLiquidityScalper
             try { if (g_telemW != null) { g_telemW.Flush(); g_telemW.Close(); g_telemW = null; } }
             catch { /* teardown is best-effort */ }
             g_telemH = MqlDefs.INVALID_HANDLE;
+            VP_Deinit();       // D4d: VP teardown + end-of-run report
         }
 
         // MQL5:8643. Opportunity-funnel stage counter (typed, bounded).

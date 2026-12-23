@@ -351,3 +351,14 @@ Dup-scan regexes must anchor on full method names: a greedy scan counted
 IFVG_UpdateRegime while missing IFVG_Update (substring swallow) — always
 re-verify flagged/cleared names with a targeted count.
 Status: FIXED (pattern; applied in IFVGEngine.cs)
+
+### SR-038 — Nested engine classes take live inputs as parameters; MqlRates is PascalCase (D4d)
+C# nested classes have no outer `this`, so MQL5 `input` globals read inside
+CVolProfile/CFPEngine methods ride as explicit parameters (Setup/DeriveLevels/
+NearestLevel/FoldFormingPreview/CFPEngine ctor), passed live from Inp* at every
+call site — same values MQL5 reads, zero staleness. MQL5 `base` field -> @base.
+Rate/tick struct fields are PascalCase (MqlRates.Time/Open/High/Low/Close/
+TickVolume, MqlTick.Bid/Ask) while codegen'd twins keep MQL5 snake_case — the
+18-issue D4d gate catch was entirely this casing split. static_check runs on the
+AMALGAM (per-file runs false-positive on cross-file members).
+Status: FIXED (pattern; applied in VPEngine.cs)

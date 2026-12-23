@@ -718,7 +718,7 @@ namespace EliteLiquidityScalper
                         case ENUM_ARCHETYPE.ARCH_CHOCH_REV: ok = AC_DetectChoch(S, dir, now, c); break;       // v4.44 [AC-D]
                         case ENUM_ARCHETYPE.ARCH_SESS_DISP: ok = DetectSessionDisplacement(S, dir, now, c); break;
                         case ENUM_ARCHETYPE.ARCH_IFVG: ok = AC_DetectIFVG(S, dir, now, c); break;   // v5.00 [IFVG-R3]
-                        case ENUM_ARCHETYPE.ARCH_VA_REV: ok = false; break;      // D4d: DetectVAReversal
+                        case ENUM_ARCHETYPE.ARCH_VA_REV: ok = DetectVAReversal(S, dir, now, c); break;  // D4d (MQL5:23754)
                         default: ok = false; break;
                     }
                     if (!ok) continue;
