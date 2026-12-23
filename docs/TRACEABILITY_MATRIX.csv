@@ -17,7 +17,7 @@ F-050,SpreadEngine,UpdateSpreadState + ring,Points spread EMA + spike + percenti
 F-060,StructureEngine,Swings/BOS/CHoCH,Swing points + BOS/CHoCH + fresh-event tracking,Engines/StructureEngine.cs,Custom,Structure parity,Fully ported 1:1 (D3b: 11 engines - structure/zones/liq/MTF/indicators/news/pass) - 0 static issues,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-061,LiquidityEngine,Pools/zones/target ranker,96 pools/symbol + decay + FVG/OB lifecycle + target ranker,Engines/LiquidityEngine.cs,Custom,Liquidity parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-070,Scoring,Confluence + chains + env mod,Score/tier/RR floor + relief bands + causal chains,Engines/ScoreEngine.cs+QualityEngine.cs+SweepIntelEngine.cs+CtxStatsEngine.cs,Custom,Score parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
-F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Engines/DetectEngine.cs (6 legacy + orchestrator; ACx3+IFVG+VAREV in D4b/D4c),Custom,Detector parity x8,,IN PROGRESS,NOT COMPILED,NOT TESTED
+F-080,Archetypes,DetectAllCandidates,8 archetype detectors on closed bars,Engines/DetectEngine.cs + ACDetectEngine.cs (ACx3 rebuilt + 3 legacy + orchestrator; IFVG D4c VAREV D4d),Custom,Detector parity x8,,IN PROGRESS,NOT COMPILED,NOT TESTED
 F-081,Archetypes,EvaluateCandidateTriggers,TOUCH/MARKET trigger eval + cooldowns + invalidation,Strategy/TriggerEval.cs,Custom,Trigger parity,,NOT STARTED,NOT COMPILED,NOT TESTED
 F-090,SMC15,SMC15_* (2095+),SMC Doctrine v3.15 gate package,Engines/SMC15Engine.cs,Custom,Doctrine parity,,IMPLEMENTED,NOT COMPILED,NOT TESTED
 F-100,EntryEngine,EE v1.10 (31062+),Tape probes + adaptive gates + shadow learning + flow gov,Strategy/EntryEngine.cs,Custom,EE parity,,NOT STARTED,NOT COMPILED,NOT TESTED

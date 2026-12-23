@@ -4,8 +4,9 @@
 // DetectChochReversal (MQL5:23498), DetectSessionDisplacement (MQL5:23585),
 // DetectAllCandidates (MQL5:23703).
 // Six INDEPENDENT detection paths; each composes events inside temporal
-// windows, per symbol. D4b routes FVG/BREAKOUT/CHOCH through the AC rebuilt
-// detectors and adds ARCH_IFVG; D4c adds ARCH_VA_REV (VP/FP engines).
+// windows, per symbol. FVG/BREAKOUT/CHOCH route through the AC rebuilt
+// detectors (each falls back to legacy unless InpACEnable &&
+// InpACRebuiltDetectors); D4c adds ARCH_IFVG (v5 engine), D4d ARCH_VA_REV.
 // Until then those cases stay false (documented sequencing, never a crash).
 //
 // cTrader mappings: (int)sw.time -> (int)MqlTime.ToUnix; ZoneObject locals
@@ -711,13 +712,13 @@ namespace EliteLiquidityScalper
                     switch (arch)
                     {
                         case ENUM_ARCHETYPE.ARCH_SWEEP_REV: ok = DetectSweepReversal(S, dir, now, c); break;
-                        case ENUM_ARCHETYPE.ARCH_FVG_RETEST: ok = false; break;   // D4b: AC_DetectFVG
+                        case ENUM_ARCHETYPE.ARCH_FVG_RETEST: ok = AC_DetectFVG(S, dir, now, c); break;         // v4.44 [AC-D]
                         case ENUM_ARCHETYPE.ARCH_OB_REJECT: ok = DetectOBRejection(S, dir, now, c); break;
-                        case ENUM_ARCHETYPE.ARCH_BREAKOUT: ok = false; break;    // D4b: AC_DetectBreakout
-                        case ENUM_ARCHETYPE.ARCH_CHOCH_REV: ok = false; break;   // D4b: AC_DetectChoch
+                        case ENUM_ARCHETYPE.ARCH_BREAKOUT: ok = AC_DetectBreakout(S, dir, now, c); break;     // v4.44 [AC-D]
+                        case ENUM_ARCHETYPE.ARCH_CHOCH_REV: ok = AC_DetectChoch(S, dir, now, c); break;       // v4.44 [AC-D]
                         case ENUM_ARCHETYPE.ARCH_SESS_DISP: ok = DetectSessionDisplacement(S, dir, now, c); break;
-                        case ENUM_ARCHETYPE.ARCH_IFVG: ok = false; break;        // D4b: AC_DetectIFVG
-                        case ENUM_ARCHETYPE.ARCH_VA_REV: ok = false; break;      // D4c: DetectVAReversal
+                        case ENUM_ARCHETYPE.ARCH_IFVG: ok = false; break;        // D4c: AC_DetectIFVG (v5 engine)
+                        case ENUM_ARCHETYPE.ARCH_VA_REV: ok = false; break;      // D4d: DetectVAReversal
                         default: ok = false; break;
                     }
                     if (!ok) continue;

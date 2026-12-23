@@ -114,6 +114,7 @@ namespace EliteLiquidityScalper
             g_symRRFloorV68 = new double[ElsConstants.MAX_SYMBOLS];
 
             g_thresholdNow = MqlMath.Clamp(InpBaseScore, InpThresholdMin, InpThresholdMax);
+            AC_ModuleInit();   // D4b: edge-book + breakout-subsystem state (+BrkInitReset)
             V68ParseInit();
             if (!SMC15_Init())
             {

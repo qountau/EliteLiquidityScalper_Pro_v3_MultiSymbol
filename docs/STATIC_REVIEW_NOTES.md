@@ -320,3 +320,15 @@ downstream (390 cascade issues from 3 files). Rule: keep each file write
 small, verify line count + tail + marker-grep after every write, and
 treat any `...[truncated` marker on disk as a full stop-and-rebuild.
 Status: FIXED (process guard; all three files rebuilt verbatim and verified)
+
+### SR-036 — MQL5 datetime-0 and (ulong) casts need explicit C# twins (D4b)
+MQL5 globals start at datetime 0 (1970-01-01); C# DateTime fields start
+at 0001-01-01, which PREDATES Unix0. First-call arms of the form
+`if (stamp == 0)` therefore port as `if (stamp <= Unix0)` (AC_EdgeTick):
+identical behaviour, no init edit needed. Expiry comparisons
+(`now < g_brkSuspendUntil[si]`) and event-time dedup (`g_rvolLastT[si] ==
+evtT`) are already correct under the year-1 default. Separately, MQL5
+`(ulong)` of a possibly-negative long wraps; C# needs
+`unchecked((ulong)(...))` (AC_FailedBreakInvalidate event key) to pin the
+same wrap semantics regardless of compiler checked/unchecked settings.
+Status: FIXED (pattern; applied in ACDetectEngine.cs)
