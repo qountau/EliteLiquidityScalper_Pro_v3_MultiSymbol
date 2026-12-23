@@ -1006,10 +1006,8 @@ namespace EliteLiquidityScalper
 
         // === PART 4: §39 entry trigger evaluation (MQL5:26430-26662) ===
 
-        // SR-040: mutable verdict box for the execution seam (a reference
-        // type, so the vanishing partial-void call leaves fired=false).
-        private class ExecFireBox { public bool fired = false; }
-        partial void ExecuteMarketOrderSeam(int si, SymCtx S, SetupCandidate c, ExecFireBox box);
+        // D6: SR-040 seam RETIRED - TryFire calls the TRUE §38
+        // ExecuteMarketOrder (ExecEngine.cs) directly.
 
         // MQL5:26436. Detection is bar-close; triggers evaluate on every pass.
         private void TryFire(SymCtx S, int si, int k)
@@ -1137,17 +1135,8 @@ namespace EliteLiquidityScalper
             }
 
             // ---- execute ----
-            // SR-040: the §38 execution engine lands in D5b (it needs D6
-            // volley/fleet/basket + the D8 size stack, so it cannot be
-            // TRUE-ported before them). Until then this seam call VANISHES
-            // (C# partial-void semantics) and box.fired stays false: every
-            // fire attempt records the honest EXEC_FAIL/BLOCKED path with
-            // g_lastExecRej=REJ_EXECUTION (its MQL5 default) — zero fills,
-            // zero fake logic. D5b implements the TRUE ExecuteMarketOrder,
-            // deletes this seam, and rewires TryFire to call it directly.
-            ExecFireBox fireBox = new ExecFireBox();
-            ExecuteMarketOrderSeam(si, S, S.cands[k], fireBox);
-            if (fireBox.fired)
+            // D6: TRUE §38 execution engine (ExecEngine.cs) - direct call.
+            if (ExecuteMarketOrder(si, S, S.cands[k]))
             {
                 S.cands[k].state = ENUM_CAND_STATE.CAND_FIRED;
                 g_st.executed++;

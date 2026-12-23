@@ -48,6 +48,13 @@ namespace EliteLiquidityScalper
         private const int POSITION_PRICE_OPEN = 1;
         private const int POSITION_SL = 2;
         private const int POSITION_TP = 3;
+        // D6: MT5 double-enum values 4-6 (PRICE_CURRENT/SWAP/PROFIT). They
+        // numerically overlap the INTEGER-enum selectors above (TYPE=5,
+        // MAGIC=6) exactly as in MQL5 - no collision: each enum dispatches
+        // through its own shim (Double vs Integer).
+        private const int POSITION_PRICE_CURRENT = 4;
+        private const int POSITION_SWAP = 5;
+        private const int POSITION_PROFIT = 6;
         private const int POSITION_SYMBOL = 0;
         // MQL5 trade retcodes consumed by the V93 close guard (RetcodeToString covers all).
         private const uint TRADE_RETCODE_REQUOTE = 10004;
@@ -161,6 +168,8 @@ namespace EliteLiquidityScalper
             if (prop == POSITION_SL) return _selPos.StopLoss ?? 0.0;
             if (prop == POSITION_TP) return _selPos.TakeProfit ?? 0.0;
             if (prop == POSITION_PRICE_OPEN) return _selPos.EntryPrice;
+            if (prop == POSITION_SWAP) return _selPos.Swap;
+            if (prop == POSITION_PROFIT) return _selPos.GrossProfit;   // D6: price PnL excl. swap (MT5 PROFIT semantic; PROFIT+SWAP callers stay exact)
             return 0.0;
         }
 

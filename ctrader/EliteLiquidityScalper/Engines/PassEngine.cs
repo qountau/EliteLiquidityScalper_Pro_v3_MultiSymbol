@@ -66,7 +66,11 @@ namespace EliteLiquidityScalper
         }
 
         // MQL5:15813.
-        private void PortfolioPass()
+        // D6 repair (SR-044): was `private void` - a same-signature
+        // non-partial twin of RobotShell's `partial void PortfolioPass();`
+        // (CS0111: the tree could not compile). The implementing
+        // declaration must itself carry `partial`; the body is untouched.
+        partial void PortfolioPass()
         {
             // v4.88 [P4]: lazy hour-book re-derivation - satellite symbols may
             // not be synchronized when OnInit runs; bounded retries (10) at

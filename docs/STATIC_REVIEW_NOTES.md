@@ -424,3 +424,56 @@ TRUE §38 ExecuteMarketOrder. (c) V66ParseInit (InpIdxHalfV66/news-window parse)
 is admission-side — D8's; D5b inits only the burst rings. CORRECTS SR-040's
 "D5b implements §38" line: TryFire still records EXEC_FAIL/BLOCKED until D6.
 Status: DOCUMENTED (seams declared in LedgerEngine.cs:88-97; zero fills by design)
+
+### SR-044 — partial-void seam twins repaired: PDEF + non-partial DEF is CS0111 (D6)
+Three same-name twins meant the tree could not compile (or silently dropped
+calls): (1) PassEngine `private void PortfolioPass()` vs RobotShell `partial
+void PortfolioPass();` — same signature, CS0111. (2) DetectEngine `private void
+DetectAllCandidates(SymCtx)` vs PassEngine's PDEF — same signature, CS0111.
+(3) ZoneEngine `partial void SMC15_OnZoneCreated(string,int,...)` vs SMC15Engine
+`private void SMC15_OnZoneCreated(string,SMC15_DIR,...)` — DIFFERENT overload,
+so no CS0111 but the AddZone hook-4 call compiled away to a silent no-op (the
+doctrine classification never ran at zone creation). Repairs: both (1)(2) DEFs
+now carry `partial` (bodies untouched); the (3) seam signature was aligned to
+SMC15_DIR end-to-end (PDEF + call site cast removed) and the DEF now carries
+`partial`. Rule going forward: an implementing declaration must itself carry
+`partial` AND match the seam signature exactly, else the compiler either errors
+or deletes the call. tools/dup_audit.py is the new multi-file CS0111 gate
+(same-name+arity PDEF+non-partial-DEF; the MqlCompat Clamp/Math* overloads are
+full-signature-verified REVIEWED_OK, deleted after true repair per SR-037).
+Status: FIXED (dup 0, static 0; baseline for D6)
+
+### SR-045 — cTrader §38 send-path platform adaptations (D6)
+ExecEngine.cs ports §38 (MQL5:25142-26624) TRUE; the platform boundary sits in
+SendMarketSync/V76_AsyncSendSlice/OrderCalcMarginTwin and every deviation below
+is call-site-journaled: (1) market SL/TP are pips-only on cTrader (no Absolute
+market overload) — absolute plan prices convert via Symbol.PipSize off the live
+quote, and tp==0 (DynTargets-off siblings) sends a null TP. (2) Fills stamp
+Label=MagicLabel() (magic twin, SR-041) + Comment=report tag (V0/Vn/VA). (3)
+OrderSendAsync -> ExecuteMarketOrderAsync + OnAsyncSliceFilled callback;
+attribution rides the pending-fill ring + Positions.Opened exactly as in MQL5
+(failures journaled, never silent). (4) OrderCalcMargin -> Symbol.
+GetEstimatedMargin off normalized units; the price leg is dropped (live-quote
+margining) and failures land in _lastMarginError (the GetLastError leg). (5)
+SetTypeFillingBySymbol/SetDeviationInPoints + the deviation leg have no target
+(account-level filling, no slippage arg) — dropped like the V93 Clamp
+(SR-041.8). (6) TradeResult maps to the MQL5 retcode space (DONE/NO_MONEY/
+MARKET_CLOSED/INVALID_VOLUME/CONNECTION/INVALID/ERROR); the MARKET_CLOSED leg
+feeds the send backoff, while the AT-ban detector legs stay TRUE-ported but
+inert (cTrader produces no AT retcodes). (7) Netting detection has no cBot twin
+(AccountType lives in cAlgo.API.Internals), so the basket arms from
+InpBasketEnableV70 alone and a hedging account is a documented precondition.
+(8) V81 identity = the filled Position.Id (the primary always sends sync);
+async siblings ride the ring; the netting fallback keeps the 5 s guard. (9)
+POSITION_PROFIT/SWAP shims added (GrossProfit/Swap twins — MT5 PROFIT semantic
+is price-PnL excl. swap, so PROFIT+SWAP callers stay exact; the 5/6 values
+overlap the INTEGER-enum selectors exactly as in MQL5, dispatched by shim).
+(10) Fail journals append a " cT:<ErrorCode>" leg (the only record of the
+native failure; retry/break behaviour identical). (11) Tooling: Robot API calls
+require the `this.` prefix (the checker resolves bare names to tree members
+only — verified by probe); nullable (`double?`) locals are invisible to the
+checker's ltypes pass, so the TP leg uses an inline ternary at the call site.
+CEG/OOD/EE-label stay cold-neutral D8 seams; g_asyncExec=true unconditional
+(MQL5:15510). static_check gains ExecuteMarketOrderAsync/GetEstimatedMargin/
+ErrorCode allowlist entries (all verified cTrader API).
+Status: FIXED (pattern; applied in ExecEngine.cs/send boundary)

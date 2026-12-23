@@ -80,12 +80,12 @@ FRAMEWORK["string"] = FRAMEWORK["String"]
 CALGO = {
     "Robot": "Server Symbol Symbols MarketData Positions Orders PendingOrders History "
              "Account Bars TimeFrame Chart Print OnStart OnStop OnTick OnTimer OnBar "
-             "ExecuteMarketOrder PlaceLimitOrder PlaceStopOrder ModifyPosition "
+             "ExecuteMarketOrder ExecuteMarketOrderAsync PlaceLimitOrder PlaceStopOrder ModifyPosition "
              "ClosePosition CancelPendingOrder WithdrawAll".split(),
     "Server": "Time TimeZone".split(),
     "Symbol": "Name Code Bid Ask Spread Digits PipSize PipValue TickSize TickValue "
               "VolumeInUnitsMin VolumeInUnitsMax VolumeInUnitsStep LotSize "
-              "DynamicLeverageList MarginRequired QuantityToVolumeInUnits "
+              "DynamicLeverageList MarginRequired GetEstimatedMargin QuantityToVolumeInUnits "
               "VolumeToQuantity NormalizeVolumeInUnits".split(),
     "Symbols": "Count GetSymbol".split(),
     "MarketData": "GetBars GetTicks GetSymbol".split(),
@@ -114,6 +114,7 @@ CALGO = {
     "OrderType": "Market Limit Stop StopLimit".split(),
     "TradeOperation": "Buy Sell".split(),
     "Error": "Code Description".split(),
+    "ErrorCode": "TechnicalError BadVolume NoMoney MarketClosed Disconnected EntityNotFound".split(),
     "TradeResult": "IsSuccessful Error Position PendingOrder".split(),
     "Chart": "DrawTrendLine DrawHorizontalLine DrawVerticalLine DrawText DrawRectangle "
              "RemoveObject RemoveAllObjects Objects".split(),

@@ -698,7 +698,12 @@ namespace EliteLiquidityScalper
 
         // MQL5:2738. 4.2 Zone classification at creation (FRESH push):
         // IDM / imbalance / tier / P-D. Ring-capped registry.
-        private void SMC15_OnZoneCreated(string sym, SMC15_DIR dir, double zoneHigh, double zoneLow)
+        // D6 repair (SR-044): was `private void` - a same-arity twin of
+        // ZoneEngine's `partial void SMC15_OnZoneCreated(...);` that did
+        // NOT merge with it (different param type: overload, not impl),
+        // so the AddZone call site silently vanished. Now the implementing
+        // declaration; the seam signature was aligned to SMC15_DIR to match.
+        partial void SMC15_OnZoneCreated(string sym, SMC15_DIR dir, double zoneHigh, double zoneLow)
         {
             if (!InpSMC15_Enable) return;
             if (zoneHigh <= zoneLow) return;

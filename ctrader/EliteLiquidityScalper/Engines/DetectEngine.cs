@@ -666,7 +666,10 @@ namespace EliteLiquidityScalper
         // closed-bar structural invalidation), then per-arch/dir detection
         // -> shadow route -> score -> SMC15 doctrine pass -> threshold/tier
         // -> validate -> chain dedup -> arm. Rejections carry codes.
-        private void DetectAllCandidates(SymCtx S)
+        // D6 repair (SR-044): was `private void` - a same-signature
+        // non-partial twin of PassEngine's `partial void
+        // DetectAllCandidates(SymCtx);` (CS0111). Body untouched.
+        partial void DetectAllCandidates(SymCtx S)
         {
             DateTime now = TimeCurrent();
 

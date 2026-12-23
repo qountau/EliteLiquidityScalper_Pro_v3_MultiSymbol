@@ -18,7 +18,13 @@ namespace EliteLiquidityScalper
     public partial class EliteLiquidityScalperProV3 : Robot
     {
         // Seams: implemented by their owning drops (calls compile away until then).
-        partial void SMC15_OnZoneCreated(string sym, int dir, double zoneHigh, double zoneLow);
+        // D6 repair (SR-044): was `int dir` - the DEF in SMC15Engine takes
+        // SMC15_DIR, so this decl was a DIFFERENT overload with no impl and
+        // the AddZone call below compiled away to a silent no-op (the
+        // doctrine classification never ran at zone creation). MQL5 uses
+        // int (MQL5:2738) but the port types the whole SMC15 chain as
+        // SMC15_DIR; the seam now matches the chain exactly.
+        partial void SMC15_OnZoneCreated(string sym, SMC15_DIR dir, double zoneHigh, double zoneLow);
         partial void IFVG_OnParentInvalidated(SymCtx S, int k, DateTime bt, int i);
 
         // MQL5:18402. Zone lifecycle: FRESH -> RETESTED -> FILLED/EXPIRED.
@@ -66,7 +72,7 @@ namespace EliteLiquidityScalper
             z.fvg_kind = 0;                  // v4.47 [FVG-S]: classified by DetectNewFVG
 
             S.zones[S.zoneCount++] = z;
-            SMC15_OnZoneCreated(S.sym, (dir > 0 ? (int)SMC15_DIR.SMC15_LONG : (int)SMC15_DIR.SMC15_SHORT), zh, zl);   // v3.15 hook 4: doctrine classification (T1/T2/T3, IDM, P/D)
+            SMC15_OnZoneCreated(S.sym, (dir > 0 ? SMC15_DIR.SMC15_LONG : SMC15_DIR.SMC15_SHORT), zh, zl);   // v3.15 hook 4: doctrine classification (T1/T2/T3, IDM, P/D)
         }
 
         // MQL5:18459. v4.31 [audit-3d]: FVG -> origin displacement edge. The
