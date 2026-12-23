@@ -606,7 +606,7 @@ namespace EliteLiquidityScalper
             bool compression = (preHigh - preLow) <= 1.8 * atr;
 
             // ---- directional context: HTF / MTF agreement ----
-            bool ctxAligned = (S.htfBias == dir) ||
+            bool ctxAligned = ((int)S.htfBias == dir) ||
                               (InpMTFEnable && ((dir > 0 && S.mtfAlign >= 25.0) ||
                                                 (dir < 0 && S.mtfAlign <= -25.0)));
 

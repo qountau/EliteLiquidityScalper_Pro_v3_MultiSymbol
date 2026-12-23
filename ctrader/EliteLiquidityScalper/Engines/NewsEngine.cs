@@ -50,7 +50,7 @@ namespace EliteLiquidityScalper
             g_newsCount = 0;
 
             string path = ResolveNewsPath(InpNewsFile);
-            if (!File.Exists(path))
+            if (!System.IO.File.Exists(path))
             {
                 if (!g_newsWarned)
                 {
@@ -68,7 +68,7 @@ namespace EliteLiquidityScalper
             string[] lines;
             try
             {
-                lines = File.ReadAllLines(path);
+                lines = System.IO.File.ReadAllLines(path);
             }
             catch (Exception ex)
             {
@@ -133,9 +133,9 @@ namespace EliteLiquidityScalper
             if (MqlString.StringLen(f) == 0) return f;
             try
             {
-                if (Path.IsPathRooted(f)) return f;
+                if (System.IO.Path.IsPathRooted(f)) return f;
                 string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-                if (MqlString.StringLen(docs) > 0) return Path.Combine(docs, f);
+                if (MqlString.StringLen(docs) > 0) return System.IO.Path.Combine(docs, f);
             }
             catch (Exception) { }
             return f;

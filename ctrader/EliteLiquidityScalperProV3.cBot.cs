@@ -6435,9 +6435,9 @@ namespace EliteLiquidityScalper
                 if (!InpTelemetryEnabled) return;
                 try
                 {
-                    string fn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    string fn = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                         "ELS3_telemetry.csv");
-                    bool exists = File.Exists(fn);
+                    bool exists = System.IO.File.Exists(fn);
                     g_telemW = new StreamWriter(fn, true, System.Text.Encoding.ASCII);
                     g_telemH = 1;
                     if (!exists || new FileInfo(fn).Length == 0)
@@ -7108,7 +7108,7 @@ namespace EliteLiquidityScalper
                 bool compression = (preHigh - preLow) <= 1.8 * atr;
 
                 // ---- directional context: HTF / MTF agreement ----
-                bool ctxAligned = (S.htfBias == dir) ||
+                bool ctxAligned = ((int)S.htfBias == dir) ||
                                   (InpMTFEnable && ((dir > 0 && S.mtfAlign >= 25.0) ||
                                                     (dir < 0 && S.mtfAlign <= -25.0)));
 
@@ -9109,7 +9109,7 @@ namespace EliteLiquidityScalper
                 // Error map (ErrorCode ref: TechnicalError/BadVolume/NoMoney/
                 // MarketClosed/Disconnected/EntityNotFound).
                 if (res == null) { _lastSendError = " cT:threw"; return false; }
-                ErrorCode ec = res.Error;
+                ErrorCode ec = res.Error ?? ErrorCode.TechnicalError;   // CS0266: res.Error is ErrorCode? (null = unknown failure -> TechnicalError, same as the journal leg)
                 switch (ec)
                 {
                     case ErrorCode.NoMoney: _lastSendRetcode = TRADE_RETCODE_NO_MONEY; _lastSendError = " cT:NoMoney"; break;
@@ -10631,7 +10631,7 @@ namespace EliteLiquidityScalper
                 // HTF bias: the host's own M15 EMA model (htfBias/htfStrength).
                 b.htfBias = (int)S.htfBias;
                 b.trendScoreM15 = IFVG_Clamp(S.htfStrength / 3.0, 0.0, 1.0);
-                if (b.htfBias == 0) b.trendScoreM15 *= 0.5;
+                if ((int)b.htfBias == 0) b.trendScoreM15 *= 0.5;
                 b.portBleed = IFVG_PortfolioBleeding(S);
                 b.portHeat = IFVG_PortfolioHeat(S);
                 b.stamp = S.m1[i].Time;
@@ -11175,8 +11175,8 @@ namespace EliteLiquidityScalper
                     if (FindEvent(S, S.ifvgs[ri].dir > 0 ? ENUM_EVENT_TYPE.EV_CHOCH_UP : ENUM_EVENT_TYPE.EV_CHOCH_DN, S.ifvgs[ri].dir, TimeCurrent(), 8, out chq))
                         e.structural = MqlMath.MathMin(1.0, e.structural + 0.10);
                 }
-                if (b.htfBias == S.ifvgs[ri].dir) e.structural = MqlMath.MathMin(1.0, e.structural + 0.10);
-                if (b.htfBias == -S.ifvgs[ri].dir) e.structural = MqlMath.MathMax(0.0, e.structural - 0.08);
+                if ((int)b.htfBias == S.ifvgs[ri].dir) e.structural = MqlMath.MathMin(1.0, e.structural + 0.10);
+                if ((int)b.htfBias == -S.ifvgs[ri].dir) e.structural = MqlMath.MathMax(0.0, e.structural - 0.08);
 
                 // --- displacement: the inversion bar + the quality of the move
                 e.displacement = 0.40 * IFVG_Clamp(S.ifvgs[ri].closeATR / 0.5, 0.0, 1.0)
@@ -11229,7 +11229,7 @@ namespace EliteLiquidityScalper
                 // 3. M1 inversion sitting on a doctrine-TF gap = the sandwich
                 if (htfConfl) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_HTF_SANDWICH;
                 // 4. inversion agreeing with HTF bias = continuation flavour
-                if (b.htfBias == S.ifvgs[ri].dir && b.trendScoreM15 >= 0.45) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_TREND_CONT;
+                if ((int)b.htfBias == S.ifvgs[ri].dir && b.trendScoreM15 >= 0.45) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_TREND_CONT;
                 // 5. at a proven range edge with low efficiency = fade
                 if (b.invEff < 0.32 && S.ifvgs[ri].parentQ >= 0.55) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_RANGE_FADE;
                 return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_MINOR;
@@ -11289,7 +11289,7 @@ namespace EliteLiquidityScalper
                 int dir = S.ifvgs[ri].dir;
                 if (b.invEff < 0.28) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_SCALP_1R;
                 if (subtype == (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_TRAP_FADE || subtype == (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_MINOR) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_SCALP_1R;
-                if (b.invEff > 0.45 && b.htfBias == dir) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_RUNNER;
+                if (b.invEff > 0.45 && (int)b.htfBias == dir) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_RUNNER;
                 return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_STANDARD;
             }
 
@@ -12006,7 +12006,8 @@ namespace EliteLiquidityScalper
                 double c1 = S.m1[ElsConstants.RS_LOOKBACK_BARS + 1].Close;
                 if (c0 <= 0.0 || c1 <= 0.0) return;
 
-                SymCtx B = FindCtxBySymbol(g_rsBenchmark);
+                int biRs = FindCtxBySymbol(g_rsBenchmark);   // CS0029: FindCtxBySymbol returns an index, not a ctx
+                SymCtx B = (biRs >= 0 && biRs < g_symCount) ? g_ctx[biRs] : null;
                 if (B == null || B.m1 == null || B.m1.Count < ElsConstants.RS_LOOKBACK_BARS + 2) return;
                 double b0 = B.m1[1].Close;
                 double b1 = B.m1[ElsConstants.RS_LOOKBACK_BARS + 1].Close;
@@ -12522,6 +12523,7 @@ namespace EliteLiquidityScalper
             private DateTime g_lastLossTime;
 
             // MQL5:15052 OnInit (ledger-owned slice) + :15593 recovery call order.
+            partial void ModuleInitD5b();   // CS0759: defining declaration (no other exists - verified)
             partial void ModuleInitD5b()
             {
                 int mx = ElsConstants.MAX_SYMBOLS;
@@ -12604,6 +12606,7 @@ namespace EliteLiquidityScalper
             }
 
             // MQL5:15654 OnDeinit (ledger-owned slice: :15676 state flush).
+            partial void ModuleDeinitD5b();   // CS0759: defining declaration (impl below)
             partial void ModuleDeinitD5b()
             {
                 Positions.Opened -= Ledger_OnPositionOpened;
@@ -13905,10 +13908,10 @@ namespace EliteLiquidityScalper
                 g_posStateLoaded = true;
                 g_posStateRecs = 0;
                 if (!PosStateOn()) return false;
-                string fn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
-                if (!File.Exists(fn)) return false;
+                string fn = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
+                if (!System.IO.File.Exists(fn)) return false;
                 string[] lines;
-                try { lines = File.ReadAllLines(fn); }
+                try { lines = System.IO.File.ReadAllLines(fn); }
                 catch { return false; }
                 if (lines.Length < 1 || lines[0] != "ELS3_POS_V1") return false;
                 for (int i = 1; i < lines.Length && g_posStateRecs < ElsConstants.MAX_POS_TRACK; i++)
@@ -13941,7 +13944,7 @@ namespace EliteLiquidityScalper
                 DateTime now = TimeCurrent();
                 if (!force && g_posStateLastSave > Unix0 &&
                     MqlTime.ToUnix(now) - MqlTime.ToUnix(g_posStateLastSave) < ElsConstants.POSSTATE_SAVE_SEC) return;
-                string fn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
+                string fn = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
                 StreamWriter w = null;
                 try
                 {
@@ -14817,7 +14820,7 @@ namespace EliteLiquidityScalper
                 g_newsCount = 0;
 
                 string path = ResolveNewsPath(InpNewsFile);
-                if (!File.Exists(path))
+                if (!System.IO.File.Exists(path))
                 {
                     if (!g_newsWarned)
                     {
@@ -14835,7 +14838,7 @@ namespace EliteLiquidityScalper
                 string[] lines;
                 try
                 {
-                    lines = File.ReadAllLines(path);
+                    lines = System.IO.File.ReadAllLines(path);
                 }
                 catch (Exception ex)
                 {
@@ -14900,9 +14903,9 @@ namespace EliteLiquidityScalper
                 if (MqlString.StringLen(f) == 0) return f;
                 try
                 {
-                    if (Path.IsPathRooted(f)) return f;
+                    if (System.IO.Path.IsPathRooted(f)) return f;
                     string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-                    if (MqlString.StringLen(docs) > 0) return Path.Combine(docs, f);
+                    if (MqlString.StringLen(docs) > 0) return System.IO.Path.Combine(docs, f);
                 }
                 catch (Exception) { }
                 return f;
@@ -17301,7 +17304,7 @@ namespace EliteLiquidityScalper
                 // v3.18: archetype-specific quality bonus (symmetric, zero at Q=0.5)
                 if (c.arch == ENUM_ARCHETYPE.ARCH_FVG_RETEST)
                 {
-                    ZoneObject zq;
+                    ZoneObject zq = null;   // CS0165: short-circuit && skips the out-assign; use is haveQ-gated so null never reads
                     bool haveQ = (c.src_zone_id > 0 && GetZoneById(S, c.src_zone_id, out zq));
                     if (!haveQ) haveQ = GetZone(S, ENUM_ZONE_TYPE.ZONE_FVG, c.dir, InpFVGMaxAgeBars, now, out zq);
                     if (haveQ)
@@ -17312,7 +17315,7 @@ namespace EliteLiquidityScalper
                 }
                 else if (c.arch == ENUM_ARCHETYPE.ARCH_OB_REJECT)
                 {
-                    ZoneObject zo;
+                    ZoneObject zo = null;   // CS0165: short-circuit && skips the out-assign; use is haveO-gated so null never reads
                     bool haveO = (c.src_zone_id > 0 && GetZoneById(S, c.src_zone_id, out zo));
                     if (!haveO) haveO = GetZone(S, ENUM_ZONE_TYPE.ZONE_OB, c.dir, InpOBExpiryBars, now, out zo);
                     if (haveO)
@@ -18754,7 +18757,7 @@ namespace EliteLiquidityScalper
                 {
                     S.swTrack[best].lastCls = outp.cls;
                     DiagLog(ElsConstants.DIAG_INFO, S.sym, "sweep@" + PriceToStr(S, tk.level) +
-                        " class=" + SweepClassToString(outp.cls) +
+                        " class=" + SweepClassToString((ENUM_SWEEP_CLASS)outp.cls) +
                         " rev=" + MqlString.DoubleToString(revP, 0) +
                         " acc=" + MqlString.DoubleToString(accP, 0));
                 }

@@ -315,9 +315,9 @@ namespace EliteLiquidityScalper
             if (!InpTelemetryEnabled) return;
             try
             {
-                string fn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                string fn = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                     "ELS3_telemetry.csv");
-                bool exists = File.Exists(fn);
+                bool exists = System.IO.File.Exists(fn);
                 g_telemW = new StreamWriter(fn, true, System.Text.Encoding.ASCII);
                 g_telemH = 1;
                 if (!exists || new FileInfo(fn).Length == 0)

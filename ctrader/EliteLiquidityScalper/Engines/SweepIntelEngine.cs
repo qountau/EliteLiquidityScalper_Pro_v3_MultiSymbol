@@ -126,7 +126,7 @@ namespace EliteLiquidityScalper
             {
                 S.swTrack[best].lastCls = outp.cls;
                 DiagLog(ElsConstants.DIAG_INFO, S.sym, "sweep@" + PriceToStr(S, tk.level) +
-                    " class=" + SweepClassToString(outp.cls) +
+                    " class=" + SweepClassToString((ENUM_SWEEP_CLASS)outp.cls) +
                     " rev=" + MqlString.DoubleToString(revP, 0) +
                     " acc=" + MqlString.DoubleToString(accP, 0));
             }

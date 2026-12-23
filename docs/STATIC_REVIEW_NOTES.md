@@ -610,3 +610,45 @@ the failure mode), terminal-flat RSI + MT5 round-half conventions
 (negligible, documented in SR-047). 242 MISSING functions remain D7/D8
 scope (Manage/exit ladder, panel, diagnostics) - tracked in
 docs/FUNCTION_INVENTORY.csv, none in the verified D6 runtime path.
+
+### SR-053 - user-build compile sweep (17 errors + 13 warnings -> 0 errors)
+The user's cTrader build log (2026-12-23) was mapped class-by-class against
+this tree; every class was fixed at root cause + swept tree-wide + locked
+with static_check regressions (check 4, R1-R6, negative-controlled):
+- CS0759 (x2 in log, 6 suspected): ONLY ModuleInitD5b/ModuleDeinitD5b truly
+  lacked defining declarations - added (Ledger). The other 4 (D3/D4/D5/D6)
+  already had decls in MarketData.cs:81-88 (two per line); a repair attempt
+  that duplicated them was SELF-CAUGHT by dup_audit (CS0756) and reverted.
+- CS0104 File (x5): qualified System.IO.File (D4State/Ledger/News). The same
+  rule then caught 5 more bare Path.* sites a broken manual sweep (basic-
+  regex parens) had missed - all qualified System.IO.Path (zero-risk).
+- CS0266: res.Error is ErrorCode? -> `?? ErrorCode.TechnicalError` (Exec:1330;
+  null = unknown failure, same leg the async journal already defaults to).
+- CS0029: `SymCtx B = FindCtxBySymbol(...)` (returns int) -> index + bounds
+  guard + null (Indicator:193; the existing B==null guard now works as drawn).
+- CS0165 zq/zo: `= null` init (Score; uses are haveQ/haveO-gated, null never
+  reads; GetZoneById/GetZone assign out on all paths regardless).
+- CS1503: (ENUM_SWEEP_CLASS) cast at SweepClassToString(outp.cls) (SweepIntel;
+  value domain proven 0..3 at the three assignment sites above).
+- CS0019 enum/int: (int) casts at Detect:609 + IFVG:1056/1057/1110/1170 (the
+  last two were hidden from the first sweep by an over-broad ENUM_ exclusion -
+  redone without it). IFVG:512 + the b.htfBias sites turned out to be
+  RegimeBox.htfBias which is INT (Structs:126) - casts kept as defensive
+  no-ops for uniformity with the (int)S.htfBias house pattern.
+- CS0111/CS0121 (SYN_AnyLive/CEG_Cell dups): ABSENT here - single defs
+  (Session:111/TradingCore:193, dup_audit 0). They exist only in the user's
+  local file, which visibly contains the code TWICE (every error doubled at
+  shifted line numbers = double-paste or two amalgams concatenated, one of
+  them pre-audit). The fresh single-copy file below resolves them.
+- CS0414 (x13 warnings): LEFT AS-IS - all are g_/counter parity fields whose
+  readers live in D7/D8 (Manage/panel/diagnostics); warnings don't block the
+  build and touching them would churn the audit baseline for zero benefit.
+NOT in the user's log but fixed anyway (newer code than their file): the
+Path sites, IFVG:1110/1170. Process scars (honest): (1) never parallel-edit
+one file (two edits were lost to a last-writer-wins race, caught by gates);
+(2) never end-anchor pairing regexes (missed same-line decls); (3) never
+blanket-exclude ENUM_ lines from enum/int sweeps. Workspace note: this
+session resumed on a fresh clone; mql5_reference/*.mq5 was never committed
+(by design) and did not survive the snapshot - MQL5-diff auditing needs it
+re-supplied; compilation work is unaffected. Status: FIXED + VERIFIED
+(static 0 / dup 0 / math holds / parse 0 ERROR x39 / rules negative-controlled)

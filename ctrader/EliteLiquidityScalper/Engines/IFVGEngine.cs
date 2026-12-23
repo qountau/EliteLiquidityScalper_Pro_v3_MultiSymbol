@@ -509,7 +509,7 @@ namespace EliteLiquidityScalper
             // HTF bias: the host's own M15 EMA model (htfBias/htfStrength).
             b.htfBias = (int)S.htfBias;
             b.trendScoreM15 = IFVG_Clamp(S.htfStrength / 3.0, 0.0, 1.0);
-            if (b.htfBias == 0) b.trendScoreM15 *= 0.5;
+            if ((int)b.htfBias == 0) b.trendScoreM15 *= 0.5;
             b.portBleed = IFVG_PortfolioBleeding(S);
             b.portHeat = IFVG_PortfolioHeat(S);
             b.stamp = S.m1[i].Time;
@@ -1053,8 +1053,8 @@ namespace EliteLiquidityScalper
                 if (FindEvent(S, S.ifvgs[ri].dir > 0 ? ENUM_EVENT_TYPE.EV_CHOCH_UP : ENUM_EVENT_TYPE.EV_CHOCH_DN, S.ifvgs[ri].dir, TimeCurrent(), 8, out chq))
                     e.structural = MqlMath.MathMin(1.0, e.structural + 0.10);
             }
-            if (b.htfBias == S.ifvgs[ri].dir) e.structural = MqlMath.MathMin(1.0, e.structural + 0.10);
-            if (b.htfBias == -S.ifvgs[ri].dir) e.structural = MqlMath.MathMax(0.0, e.structural - 0.08);
+            if ((int)b.htfBias == S.ifvgs[ri].dir) e.structural = MqlMath.MathMin(1.0, e.structural + 0.10);
+            if ((int)b.htfBias == -S.ifvgs[ri].dir) e.structural = MqlMath.MathMax(0.0, e.structural - 0.08);
 
             // --- displacement: the inversion bar + the quality of the move
             e.displacement = 0.40 * IFVG_Clamp(S.ifvgs[ri].closeATR / 0.5, 0.0, 1.0)
@@ -1107,7 +1107,7 @@ namespace EliteLiquidityScalper
             // 3. M1 inversion sitting on a doctrine-TF gap = the sandwich
             if (htfConfl) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_HTF_SANDWICH;
             // 4. inversion agreeing with HTF bias = continuation flavour
-            if (b.htfBias == S.ifvgs[ri].dir && b.trendScoreM15 >= 0.45) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_TREND_CONT;
+            if ((int)b.htfBias == S.ifvgs[ri].dir && b.trendScoreM15 >= 0.45) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_TREND_CONT;
             // 5. at a proven range edge with low efficiency = fade
             if (b.invEff < 0.32 && S.ifvgs[ri].parentQ >= 0.55) return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_RANGE_FADE;
             return (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_MINOR;
@@ -1167,7 +1167,7 @@ namespace EliteLiquidityScalper
             int dir = S.ifvgs[ri].dir;
             if (b.invEff < 0.28) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_SCALP_1R;
             if (subtype == (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_TRAP_FADE || subtype == (int)ENUM_IFVG_SUBTYPE.IFVG_SUB_MINOR) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_SCALP_1R;
-            if (b.invEff > 0.45 && b.htfBias == dir) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_RUNNER;
+            if (b.invEff > 0.45 && (int)b.htfBias == dir) return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_RUNNER;
             return (int)ENUM_IFVG_EXITMODE.IFVG_EXIT_STANDARD;
         }
 

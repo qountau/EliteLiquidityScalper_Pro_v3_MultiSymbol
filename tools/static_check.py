@@ -8,6 +8,10 @@ Checks, on the SINGLE-FILE build (default: ctrader/EliteLiquidityScalperProV3.cB
   2. Every bare identifier inside a method body resolves to a local, param,
      member of the enclosing class, known type, or allowlisted name.
   3. No duplicate non-method member definitions within one class (partial blocks).
+  4. Compile-error-class regressions (SR-053): partial decl/impl pairing
+     (CS0759), bare File/Directory/Path (CS0104), ErrorCode nullable assign
+     (CS0266), FindCtxBySymbol misuse (CS0029), short-circuited out-assign
+     (CS0165), enum/int mixing on verified-enum paths (CS0019/CS1503).
 
 Usage: python3 tools/static_check.py [path/to/unified.cs]
 Exit 0 = clean. Calibrated on D2.3 (user-compile-verified): must report zero.
@@ -520,6 +524,62 @@ def main():
                     ln = base_line + text.count('\n', 0, bm.start())
                     errors.append(f"{PATH}:{ln}: {where}: unresolved bare name {w}")
                 sig = None
+
+    # ---- check 4: compile-error-class regressions (user build 2026-12-23) ----
+    # Operates on comment-stripped amalgam lines. Each rule mirrors a real
+    # CS error from the user's cTrader build; see SR-053.
+    clines = src.split('\n')
+    # R1 (CS0759): partial-method impl without a defining declaration.
+    decls, impls = {}, {}
+    for i, l in enumerate(clines):
+        for m in re.finditer(r'partial\s+void\s+(\w+)\s*\(([^)]*)\)\s*(;|\{)?', l):
+            key = m.group(1) + '(' + re.sub(r'\s+', '', m.group(2)) + ')'
+            term = (m.group(3) or '').strip()
+            if term == '':
+                j = i + 1
+                while j < len(clines) and clines[j].strip() == '':
+                    j += 1
+                term = '{' if j < len(clines) and clines[j].strip().startswith('{') else '?'
+            if term == ';':
+                decls.setdefault(key, []).append(i + 1)
+            elif term == '{':
+                impls.setdefault(key, []).append(i + 1)
+    for k, v in sorted(impls.items()):
+        if k not in decls:
+            errors.append(f"{PATH}:{v[0]}: CS0759: partial impl without defining declaration: {k}")
+        if len(v) > 1:
+            errors.append(f"{PATH}:{v[1]}: CS0759: duplicate partial impl: {k}")
+    # R2 (CS0104): bare File/Directory/Path (cAlgo.API.File collides).
+    for i, l in enumerate(clines):
+        for m in re.finditer(r'(?<![\w.])(File|Directory|Path)\.', l):
+            if 'System.IO.' not in l[max(0, m.start() - 10):m.start()]:
+                errors.append(f"{PATH}:{i + 1}: CS0104: bare {m.group(1)}. - qualify System.IO.{m.group(1)}.")
+    # R3 (CS0266): ErrorCode x = *.Error without ?? (Error is ErrorCode?).
+    for i, l in enumerate(clines):
+        if re.search(r'ErrorCode\s+\w+\s*=\s*[^;]*\.Error\s*;', l) and '??' not in l:
+            errors.append(f"{PATH}:{i + 1}: CS0266: ErrorCode = .Error needs ?? (nullable)")
+    # R4 (CS0029): SymCtx v = FindCtxBySymbol (returns an index).
+    for i, l in enumerate(clines):
+        if re.search(r'SymCtx\s+\w+\s*=\s*FindCtxBySymbol\s*\(', l):
+            errors.append(f"{PATH}:{i + 1}: CS0029: FindCtxBySymbol returns int, not SymCtx")
+    # R5 (CS0165): uninit local consumed via short-circuited out-assign.
+    for i, l in enumerate(clines):
+        m = re.search(r'&&[^;]*?\bout\s+(\w+)', l)
+        if not m:
+            continue
+        v = m.group(1)
+        for j in range(max(0, i - 4), i):
+            if re.search(r'^\s*[A-Z][\w<>]*\s+' + re.escape(v) + r'\s*;\s*$', clines[j]):
+                errors.append(f"{PATH}:{j + 1}: CS0165: '{v}' may be unassigned (&& skips out-assign) - init it")
+    # R6 (CS0019/CS1503): enum/int mixing on verified-enum access paths.
+    for i, l in enumerate(clines):
+        if ('.htfBias' in l or '.structState' in l) and ('==' in l or '!=' in l) \
+                and '(int)' not in l and 'ENUM_' not in l \
+                and 'g.htfBias' not in l and 'SMC15_states[si].htfBias' not in l:
+            errors.append(f"{PATH}:{i + 1}: CS0019: enum/int compare without (int) cast or member")
+        if 'SweepClassToString(' in l and 'string SweepClassToString(ENUM_SWEEP_CLASS' not in l:
+            if '(ENUM_SWEEP_CLASS)' not in l and 'ENUM_SWEEP_CLASS.' not in l:
+                errors.append(f"{PATH}:{i + 1}: CS1503: SweepClassToString needs (ENUM_SWEEP_CLASS) cast")
 
     seen = set()
     uniq = []

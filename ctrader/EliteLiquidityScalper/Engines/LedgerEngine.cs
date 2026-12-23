@@ -391,6 +391,7 @@ namespace EliteLiquidityScalper
         private DateTime g_lastLossTime;
 
         // MQL5:15052 OnInit (ledger-owned slice) + :15593 recovery call order.
+        partial void ModuleInitD5b();   // CS0759: defining declaration (no other exists - verified)
         partial void ModuleInitD5b()
         {
             int mx = ElsConstants.MAX_SYMBOLS;
@@ -473,6 +474,7 @@ namespace EliteLiquidityScalper
         }
 
         // MQL5:15654 OnDeinit (ledger-owned slice: :15676 state flush).
+        partial void ModuleDeinitD5b();   // CS0759: defining declaration (impl below)
         partial void ModuleDeinitD5b()
         {
             Positions.Opened -= Ledger_OnPositionOpened;
@@ -1774,10 +1776,10 @@ namespace EliteLiquidityScalper
             g_posStateLoaded = true;
             g_posStateRecs = 0;
             if (!PosStateOn()) return false;
-            string fn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
-            if (!File.Exists(fn)) return false;
+            string fn = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
+            if (!System.IO.File.Exists(fn)) return false;
             string[] lines;
-            try { lines = File.ReadAllLines(fn); }
+            try { lines = System.IO.File.ReadAllLines(fn); }
             catch { return false; }
             if (lines.Length < 1 || lines[0] != "ELS3_POS_V1") return false;
             for (int i = 1; i < lines.Length && g_posStateRecs < ElsConstants.MAX_POS_TRACK; i++)
@@ -1810,7 +1812,7 @@ namespace EliteLiquidityScalper
             DateTime now = TimeCurrent();
             if (!force && g_posStateLastSave > Unix0 &&
                 MqlTime.ToUnix(now) - MqlTime.ToUnix(g_posStateLastSave) < ElsConstants.POSSTATE_SAVE_SEC) return;
-            string fn = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
+            string fn = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), POSSTATE_FILE);
             StreamWriter w = null;
             try
             {

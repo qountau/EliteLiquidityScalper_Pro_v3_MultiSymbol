@@ -190,7 +190,8 @@ namespace EliteLiquidityScalper
             double c1 = S.m1[ElsConstants.RS_LOOKBACK_BARS + 1].Close;
             if (c0 <= 0.0 || c1 <= 0.0) return;
 
-            SymCtx B = FindCtxBySymbol(g_rsBenchmark);
+            int biRs = FindCtxBySymbol(g_rsBenchmark);   // CS0029: FindCtxBySymbol returns an index, not a ctx
+            SymCtx B = (biRs >= 0 && biRs < g_symCount) ? g_ctx[biRs] : null;
             if (B == null || B.m1 == null || B.m1.Count < ElsConstants.RS_LOOKBACK_BARS + 2) return;
             double b0 = B.m1[1].Close;
             double b1 = B.m1[ElsConstants.RS_LOOKBACK_BARS + 1].Close;

@@ -1326,7 +1326,7 @@ namespace EliteLiquidityScalper
             // Error map (ErrorCode ref: TechnicalError/BadVolume/NoMoney/
             // MarketClosed/Disconnected/EntityNotFound).
             if (res == null) { _lastSendError = " cT:threw"; return false; }
-            ErrorCode ec = res.Error;
+            ErrorCode ec = res.Error ?? ErrorCode.TechnicalError;   // CS0266: res.Error is ErrorCode? (null = unknown failure -> TechnicalError, same as the journal leg)
             switch (ec)
             {
                 case ErrorCode.NoMoney: _lastSendRetcode = TRADE_RETCODE_NO_MONEY; _lastSendError = " cT:NoMoney"; break;

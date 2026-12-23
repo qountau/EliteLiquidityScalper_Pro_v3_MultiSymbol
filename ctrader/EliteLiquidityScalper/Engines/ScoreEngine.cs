@@ -322,7 +322,7 @@ namespace EliteLiquidityScalper
             // v3.18: archetype-specific quality bonus (symmetric, zero at Q=0.5)
             if (c.arch == ENUM_ARCHETYPE.ARCH_FVG_RETEST)
             {
-                ZoneObject zq;
+                ZoneObject zq = null;   // CS0165: short-circuit && skips the out-assign; use is haveQ-gated so null never reads
                 bool haveQ = (c.src_zone_id > 0 && GetZoneById(S, c.src_zone_id, out zq));
                 if (!haveQ) haveQ = GetZone(S, ENUM_ZONE_TYPE.ZONE_FVG, c.dir, InpFVGMaxAgeBars, now, out zq);
                 if (haveQ)
@@ -333,7 +333,7 @@ namespace EliteLiquidityScalper
             }
             else if (c.arch == ENUM_ARCHETYPE.ARCH_OB_REJECT)
             {
-                ZoneObject zo;
+                ZoneObject zo = null;   // CS0165: short-circuit && skips the out-assign; use is haveO-gated so null never reads
                 bool haveO = (c.src_zone_id > 0 && GetZoneById(S, c.src_zone_id, out zo));
                 if (!haveO) haveO = GetZone(S, ENUM_ZONE_TYPE.ZONE_OB, c.dir, InpOBExpiryBars, now, out zo);
                 if (haveO)
