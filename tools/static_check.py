@@ -34,7 +34,7 @@ FRAMEWORK = {
                 "ToShortTimeString ToLongDateString".split(),
     "TimeSpan": "Ticks TicksPerDay TicksPerHour TicksPerMinute TicksPerSecond TotalSeconds "
                 "TotalMinutes TotalHours TotalDays TotalMilliseconds FromSeconds FromMinutes "
-                "FromHours FromDays Compare ToString Zero".split(),
+                "FromHours FromDays FromMilliseconds Compare ToString Zero".split(),
     "Math": "Abs Max Min Round Floor Ceiling Pow Sqrt Log Exp Sign PI E Truncate".split(),
     "Array": "Sort Clear Resize Copy Length Rank GetLength BinarySearch IndexOf".split(),
     "String": "IsNullOrEmpty IsNullOrWhiteSpace Format Join Concat Compare Empty Length "

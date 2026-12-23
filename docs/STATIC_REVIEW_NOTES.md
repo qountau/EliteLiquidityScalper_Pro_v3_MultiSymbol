@@ -38,12 +38,13 @@ Status: OPEN (verify label scheme at TradeLedger drop)
 The EA re-arms its millisecond timer between 1000 ms and 250 ms. cTrader's
 built-in `Timer` historically supports whole seconds only
 (`Timer.Start(int seconds)`); newer cAlgo versions document
-`Timer.Start(TimeSpan)`. The port's `UpdateScanPeriod` module will use
-`Timer.Start(TimeSpan)` FIRST and fall back to a `System.Timers.Timer`-driven
-scan pump (marshalled, locked) if the overload is unavailable in the user's
-cTrader version. USER ACTION: report cTrader version + whether TimeSpan overload
-compiles.
-Status: OPEN
+`Timer.Start(TimeSpan)`. The port's `UpdateScanPeriod` module uses
+`Timer.Start(TimeSpan)` FIRST (implemented by the audit, SR-046).
+USER ACTION (still open): report cTrader version + whether the TimeSpan
+overload compiles; if it does not, replace the two re-arm lines with
+`Timer.Start(1);` (1 Hz pinned - the approach detection still runs, the
+250 ms cadence is lost).
+Status: IMPLEMENTED BUT NOT VERIFIED (real-build check pending)
 
 ### SR-005 — File I/O locations
 MQL5 `Files/*.csv` maps to `Environment.GetFolderPath(SpecialFolder... )`? No:
@@ -477,3 +478,34 @@ CEG/OOD/EE-label stay cold-neutral D8 seams; g_asyncExec=true unconditional
 (MQL5:15510). static_check gains ExecuteMarketOrderAsync/GetEstimatedMargin/
 ErrorCode allowlist entries (all verified cTrader API).
 Status: FIXED (pattern; applied in ExecEngine.cs/send boundary)
+
+CORRECTION (audit SR-046): item (7) above was wrong. `Account.AccountType`
+(Hedged/Netted) IS a real cAlgo.API member - RobotShell has consumed it since
+D1 and the user's real D2 build compiled it (SR-023). There never was a
+"no twin" gap: the D6 basket simply never consumed the `_isNetting` snapshot.
+The audit added the MQL5:15180-15189 force-off to the ModuleInitD6 basket arm
+(all basket readers go through the `g_basketOnV70` flag, so the single choke
+point covers volley + adds + journals). SR-045.7 is SUPERSEDED.
+
+### SR-046 — audit Cycle 1: dead main loop + vanishing event path repaired
+Seven current-scope ruptures, all repaired in-tree (no docs-only fixes):
+(1) `SymbolPassLoop` was an open seam and `SymPass` had ZERO callers, so no
+symbol was ever scanned - the engine was wired but never invoked. The shell's
+OnTimer now runs GMT/news refresh + PortfolioPass + the MQL5:15777-15793 scan
+loop (SMC15 hook 3 stays inside SymPass; D8 housekeepings will sequence their
+own calls). (2) `ChartSymbolFastPass` was open (OnTick = account-refresh
+only); now the MQL5:15724 chart leg. (3) The OnTick `!InpMultiSymbol` full-
+context branch (MQL5:15704) was missing; added. (4) `UpdateScanPeriod`
+(MQL5:15729) was open (pinned 1 Hz); TRUE-ported with TimeSpan re-arm per
+SR-004 (real-build verification still pending) + hysteresis-bounded flip
+journals. (5) `EE_IsProbing` (MQL5:33108) ported for the scan hook (cold=false
+pre-D8). (6) `DecayConsecLossStreak` (MQL5:15840) was a D8-labelled seam but
+is in-run paralysis protection - implemented (adds `g_awConsecDecay`,
+MQL5:11325). (7) The v4.70 netting force-off was missing (SR-045.7's "no cBot
+twin" claim was false - see correction above); added at the basket choke
+point. Also retired: the stale D3 `#pragma` suppression in RobotShell (fields
+now consumed) and the `dup_audit.py` tracked-files blind spot that hid the D6
+CEG_Cell/SYN_AnyLive twins (deleted; canonicals in TradingCore/Session).
+Verified false alarms (no change): `SessionEngine:56` int-compare (the twin
+struct uses int, not the enum) and the Friday-late entry veto (twinned).
+Status: FIXED (gates + syntax-parse + inventory re-verified)

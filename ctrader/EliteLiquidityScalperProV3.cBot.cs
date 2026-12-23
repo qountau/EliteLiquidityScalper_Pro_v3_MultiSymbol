@@ -4168,13 +4168,14 @@ namespace EliteLiquidityScalper
             private double _balance;
             private double _freeMargin;
 
-            // ---- scan cadence (mirrors SCAN_SLOW_MS/SCAN_FAST_MS + hysteresis) ----
-            // D3 seam: UpdateScanPeriod (adaptive 1 Hz / 250 ms flip) reads/writes
-            // these. Suppression is temporary and is removed when D3 lands (SR-023).
-    #pragma warning disable 169, 414
+            // ---- scan cadence (twins g_scanPeriodMs/g_scanLastFlip, MQL5:5356-5357) ----
+            // v4.20 adaptive-scan state, flipped by UpdateScanPeriod (below).
+            // AUDIT (SR-046): the stale "removed when D3 lands" suppression is
+            // retired - the fields are now consumed; scan telemetry added.
             private int _scanPeriodMs = 1000;
             private long _scanLastFlipUnix;
-    #pragma warning restore 169, 414
+            private ulong _scanUsSum = 0;   // MQL5:5395 OnTimer scan-pass microsecond sum
+            private int _scanPasses = 0;    // MQL5:5396 scan passes measured
 
             protected override void OnStart()
             {
@@ -4227,7 +4228,17 @@ namespace EliteLiquidityScalper
 
             protected override void OnTick()
             {
-                // MQL5:15701 OnTick — chart-symbol fast path + account refresh + panel.
+                // MQL5:15701. Single-symbol mode (InpMultiSymbol=false) runs the
+                // full portfolio context every tick (v2 behaviour); multi-symbol
+                // stays cheap: account refresh + chart-symbol fast path + panel.
+                // AUDIT (SR-046): the single-symbol branch was missing.
+                if (!InpMultiSymbol)
+                {
+                    PortfolioPass();
+                    ChartSymbolFastPass();
+                    PanelUpdate(false);
+                    return;
+                }
                 RefreshAccountSnapshot();
                 ChartSymbolFastPass();
                 PanelFastUpdate();
@@ -4236,7 +4247,15 @@ namespace EliteLiquidityScalper
             protected override void OnTimer()
             {
                 // MQL5:15767 OnTimer — full portfolio pass. Re-armed adaptively by
-                // UpdateScanPeriod (250 ms fast mode near triggers).
+                // UpdateScanPeriod (250 ms fast mode near triggers). Order mirrors
+                // the EA exactly (GMT/news refresh precede the portfolio pass).
+                // AUDIT (SR-046): GMT/news head added; HousekeepingTick (the V74
+                // sweep vehicle) intentionally stays LAST - the Friday-late entry
+                // veto (UpdateSessionInfo, both trees) makes the sweep order
+                // harmless, and the sweep latch is once-per-Friday either way.
+                if (g_gmtAuto)
+                    g_gmtOffset = (int)(TimeTradeServer() - TimeGMT()).TotalSeconds;
+                NewsRefresh(false);
                 PortfolioPass();
                 SymbolPassLoop();
                 DrawSchedulerTick();
@@ -4275,6 +4294,92 @@ namespace EliteLiquidityScalper
             partial void PanelUpdate(bool force);
             partial void UpdateScanPeriod();
             partial void HousekeepingTick();
+
+            // MQL5:15777-15793 (OnTimer symbol loop, structural twin). The GMT
+            // refresh + NewsRefresh ride the OnTimer head above (MQL5:15769-74);
+            // PortfolioPass / DrawSchedulerTick / DiagHeartbeatTick / PanelUpdate
+            // / UpdateScanPeriod / HousekeepingTick are sequenced by the shell,
+            // so this twin covers ONLY the per-symbol scan loop + telemetry.
+            // SMC15_Update (MQL5:15781 hook 3) is NOT repeated here: C# SymPass
+            // owns it. Governor housekeepings + PosStateHousekeeping
+            // (MQL5:15805-15810) are D8-owned and will sequence their own shell
+            // calls when they land. AUDIT (SR-046): this seam was open since D1
+            // (SymPass had zero callers) - no symbol was ever scanned.
+            partial void SymbolPassLoop()
+            {
+                ulong scanUs0 = MqlPerf.GetMicrosecondCount();
+                for (int i = 0; i < g_symCount; i++)
+                {
+                    if (!g_ctx[i].enabled) continue;
+                    // (MQL5:15781 hook 3 lives inside C# SymPass.)
+                    if (i == g_chartCtxIdx)
+                        g_drawDirty |= ElsConstants.DRAW_SMC15;
+                    if (g_ctx[i].scanEnabled)
+                        SymPass(i, true);
+                    else
+                        SymPass(i, false);   // managed-only: engines + management, no entries
+                }
+                _scanUsSum += (MqlPerf.GetMicrosecondCount() - scanUs0);
+                _scanPasses++;
+            }
+
+            // MQL5:15701/15724 (OnTick chart leg, structural twin). Per-tick
+            // precision for the chart symbol. SymPass self-guards disabled
+            // contexts, so the single-symbol branch (idx-only guard in MQL5)
+            // and the multi branch (idx+enabled) behave identically here; the
+            // Length guard is hardening with no behaviour change on valid idx.
+            // AUDIT (SR-046): open seam - OnTick was account-refresh-only.
+            partial void ChartSymbolFastPass()
+            {
+                if (g_chartCtxIdx >= 0 && g_chartCtxIdx < g_ctx.Length && g_ctx[g_chartCtxIdx].enabled)
+                    SymPass(g_chartCtxIdx, true);
+            }
+
+            // MQL5:15729. v4.20 adaptive computation frequency: 1 Hz idle, 250 ms
+            // when any armed candidate nears its trigger. TRUE port; the re-arm
+            // uses Timer.Start(TimeSpan) per SR-004 (NOT verified against a real
+            // cTrader build - one-line fallback documented in SR-004). Flip
+            // journals are audit additions (hysteresis-bounded, so the cadence
+            // is observable in the log). AUDIT (SR-046): open seam - pinned 1 Hz.
+            partial void UpdateScanPeriod()
+            {
+                if (!InpAdaptiveScanOn) return;
+                bool approach = false;
+                for (int i = 0; i < g_symCount && !approach; i++)
+                {
+                    if (!g_ctx[i].enabled || !g_ctx[i].scanEnabled) continue;
+                    double atr = g_ctx[i].atr;
+                    if (atr <= 0.0) continue;
+                    for (int k = 0; k < g_ctx[i].candCount; k++)
+                    {
+                        if (g_ctx[i].cands[k].state != ENUM_CAND_STATE.CAND_ACTIVE) continue;
+                        if (EE_IsProbing(i, k)) { approach = true; break; }
+                        if (g_ctx[i].cands[k].trig == ENUM_TRIG.TRIG_MARKET) { approach = true; break; }
+                        double px = (g_ctx[i].cands[k].dir > 0) ? g_ctx[i].tick.Ask : g_ctx[i].tick.Bid;
+                        if (px <= 0.0) continue;
+                        if (MqlMath.MathAbs(px - g_ctx[i].cands[k].trig_level) <= ElsConstants.SCAN_APPROACH_ATR * atr)
+                        { approach = true; break; }
+                    }
+                }
+                int want = approach ? ElsConstants.SCAN_FAST_MS : ElsConstants.SCAN_SLOW_MS;
+                long now = MqlTime.ToUnix(TimeCurrent());
+                if (want == ElsConstants.SCAN_FAST_MS && _scanPeriodMs != ElsConstants.SCAN_FAST_MS)
+                {
+                    _scanPeriodMs = ElsConstants.SCAN_FAST_MS;
+                    _scanLastFlipUnix = now;
+                    Timer.Start(TimeSpan.FromMilliseconds(ElsConstants.SCAN_FAST_MS));
+                    _log.Print("ELS3 SCAN: fast mode 250 ms (candidate within " +
+                        MqlString.DoubleToString(ElsConstants.SCAN_APPROACH_ATR, 2) + "xATR of trigger)");
+                }
+                else if (want == ElsConstants.SCAN_SLOW_MS && _scanPeriodMs != ElsConstants.SCAN_SLOW_MS &&
+                         now - _scanLastFlipUnix >= ElsConstants.SCAN_SLOW_AFTER_SEC)
+                {
+                    _scanPeriodMs = ElsConstants.SCAN_SLOW_MS;
+                    _scanLastFlipUnix = now;
+                    Timer.Start(TimeSpan.FromMilliseconds(ElsConstants.SCAN_SLOW_MS));
+                    _log.Print("ELS3 SCAN: idle mode 1 Hz (clear runway)");
+                }
+            }
         }
 
     // ---- Engines/ACDetectEngine.cs ----
@@ -7787,10 +7892,10 @@ namespace EliteLiquidityScalper
             private int g_awIdxHalfAp = 0;                         // MQL5:11368 index-satellite multiplier applications
 
             // ---- V66/V68/V88/V99 gate state (MQL5:11346-11421) ----
-            private bool[] g_idxHalfV66;                           // MQL5:11346 parsed listed-index satellites (D8 parses)
+            private bool[] g_idxHalfV66;                           // MQL5:11346 parsed listed-index satellites (audit SR-046: parsed in ModuleInitD6)
             private int[] g_nwStartV66;                            // MQL5:11347 news-window starts (minute of day)
             private int[] g_nwEndV66;                              // MQL5:11348 news-window ends (minute of day)
-            private int g_nwNv66 = 0;                              // MQL5:11349 parsed window count (D8 parses)
+            private int g_nwNv66 = 0;                              // MQL5:11349 parsed window count (audit SR-046: parsed in ModuleInitD6)
             private int g_awBurstBlk = 0;                          // MQL5:11353 burst-breaker blocks
             private int g_awSymBurstBlk = 0;                       // MQL5:11354 symbol-burst blocks
             private int g_awNewsWinBlk = 0;                        // MQL5:11357 news-window blocks
@@ -7871,6 +7976,18 @@ namespace EliteLiquidityScalper
             // banner mirrors MQL5:15188-15206, volley banner MQL5:15211+).
             partial void ModuleInitD6()
             {
+                // v4.99 [V99-1] + v4.88 [P4] armed-state journals (MQL5 V88Init).
+                // The V88 hour-book DERIVATION stays D8 (V88LazyHourBooks seam);
+                // the doctrines below are live now (F-231), the books read cold.
+                _log.Print(MqlString.StringFormat(
+                   "V99 SESSION DOCTRINE GATE armed: FX/metals %02d:00-%02d:59, synthetics 06:00-%02d:59 (InpV99SessionGate=%s; the V88 volatility book below is demoted to SENSOR - it answers 'when is the symbol active', never 'when is the strategy profitable')",
+                   InpV99FxOpenH, InpV99FxCloseH - 1, InpV99SynCloseH - 1,
+                   (InpV99SessionGate ? "true" : "false")));
+                if (InpV88HourWalkFwd)
+                    _log.Print(MqlString.StringFormat(
+                       "V88 P4 WALK-FORWARD HOUR BOOK armed: the static hour mask '%s' is SUPERSEDED (profile un-LOCKED - October's outcome-fitted book no longer binds unseen tapes; hour-book derivation deferred to D8, books read cold-open)",
+                       InpHourMaskV68));
+                V66ParseInit_IdxNews();
                 int mx = ElsConstants.MAX_SYMBOLS;
                 g_sendBlockUntil = new DateTime[mx];
                 g_awMarginStreak = new int[mx];
@@ -7940,10 +8057,20 @@ namespace EliteLiquidityScalper
                 g_v500PlebProbT = 0; g_v500PlebLogT = 0;
 
                 // v4.70 basket arm (MQL5:15178). The MQL5 netting veto reads
-                // ACCOUNT_MARGIN_MODE; no cBot twin exists (AccountType is
-                // cAlgo.API.Internals), so a hedging account is a documented
-                // precondition (SR-045) and the input alone arms the layer.
+                // ACCOUNT_MARGIN_MODE; the cBot twin is Account.AccountType,
+                // snapshotted as _isNetting in OnStart before ModuleInit runs
+                // (SR-023 real-build proven; SR-045.7's "no twin" claim was
+                // wrong - corrected by the audit, SR-046).
                 g_basketOnV70 = InpBasketEnableV70;
+                if (InpBasketEnableV70 && _isNetting)
+                {
+                    g_basketOnV70 = false;
+                    _log.Print("ELS3 v4.70 WARNING: BASKET SCALE requested but the account is NETTING " +
+                        "(same-symbol positions merge - multi-entry baskets are impossible). " +
+                        "Basket layer FORCE-DISABLED: exact v4.68 single-position behavior. " +
+                        "Use a hedging account to enable baskets.");
+                    DiagLog(ElsConstants.DIAG_WARN, "-", "v4.70 basket force-off: netting account (positions merge)");
+                }
                 if (g_basketOnV70)
                 {
                     int bkMaxV70 = (int)MqlMath.MathMax(1.0, MqlMath.MathMin(6.0, (double)InpBasketMaxEntriesV70));
@@ -8005,6 +8132,18 @@ namespace EliteLiquidityScalper
             private int EE_CandSlot(int si, int k)
             {
                 return si * ElsConstants.MAX_CANDIDATES + k;
+            }
+
+            // MQL5:33108. Candidate under live EE probe? (read-only query over
+            // cold pre-D8 state - false until the EE drop charges probes.)
+            // AUDIT (SR-046): ported for UpdateScanPeriod (MQL5:15744 hook 7).
+            private bool EE_IsProbing(int si, int k)
+            {
+                if (!InpEEEnable) return false;
+                if (si < 0 || si >= g_symCount || si >= ElsConstants.MAX_SYMBOLS || k < 0 || k >= ElsConstants.MAX_CANDIDATES) return false;
+                int slot = EE_CandSlot(si, k);
+                if (g_eeC[slot].created != g_ctx[si].cands[k].created) return false;
+                return (g_eeC[slot].state == ElsConstants.EE_ST_PROBING || g_eeC[slot].state == ElsConstants.EE_ST_CONFIRMED);
             }
 
             // MQL5:31683. Symbol-level pass-rate relaxation fraction.
@@ -8253,6 +8392,63 @@ namespace EliteLiquidityScalper
                 return MqlMath.Clamp(mult, InpMetaSoftMin, InpMetaSoftMax);
             }
 
+            // MQL5:10225. v4.66 [V66ParseInit] admission-drop slice: parse the
+            // listed-index half-size spec + the news-window spec (MQL5 runs this
+            // AFTER BuildUniverse; ModuleInitD6 likewise runs after D2, so g_ctx
+            // is populated). AUDIT (SR-046): both parses were missing ("D8
+            // parses") while IdxHalfMultV66/NewsWinBlockedV66 already consumed
+            // the arrays in the entry path - indexes traded full size and news
+            // windows never blocked.
+            private void V66ParseInit_IdxNews()
+            {
+                // [V66-6] index satellites
+                string halfSpec = InpIdxHalfV66;
+                halfSpec = MqlString.StringTrimLeft(MqlString.StringTrimRight(halfSpec));
+                if (MqlString.StringLen(halfSpec) > 0)
+                {
+                    List<string> hparts = new List<string>();
+                    int nh = MqlString.StringSplit(halfSpec, (ushort)',', hparts);
+                    for (int k = 0; k < nh; k++)
+                    {
+                        string symV = MqlString.StringTrimLeft(MqlString.StringTrimRight(hparts[k]));
+                        for (int i = 0; i < g_symCount && i < ElsConstants.MAX_SYMBOLS; i++)
+                            if (g_ctx[i].sym == symV)
+                            {
+                                g_idxHalfV66[i] = true;
+                                DiagLog(ElsConstants.DIAG_SYS, g_ctx[i].sym, MqlString.StringFormat("v4.66 index satellite: entries sized x%.2f until the book re-earns trust (InpIdxHalfV66)", InpIdxHalfXV66));
+                            }
+                    }
+                }
+                // [V66-7] news windows
+                string winSpec = InpNewsWinV66;
+                winSpec = MqlString.StringTrimLeft(MqlString.StringTrimRight(winSpec));
+                if (MqlString.StringLen(winSpec) > 0 && InpNewsWinEnableV66)
+                {
+                    List<string> wparts = new List<string>();
+                    int nw = MqlString.StringSplit(winSpec, (ushort)',', wparts);
+                    for (int k = 0; k < nw && g_nwNv66 < 4; k++)
+                    {
+                        string w = MqlString.StringTrimLeft(MqlString.StringTrimRight(wparts[k]));
+                        int dPos = MqlString.StringFind(w, "-");
+                        if (dPos <= 0) continue;
+                        string t1 = MqlString.StringSubstr(w, 0, dPos);
+                        string t2 = MqlString.StringSubstr(w, dPos + 1);
+                        int c1 = MqlString.StringFind(t1, ":");
+                        int c2 = MqlString.StringFind(t2, ":");
+                        if (c1 <= 0 || c2 <= 0) continue;
+                        int h1 = (int)MqlString.StringToInteger(MqlString.StringSubstr(t1, 0, c1));
+                        int m1 = (int)MqlString.StringToInteger(MqlString.StringSubstr(t1, c1 + 1));
+                        int h2 = (int)MqlString.StringToInteger(MqlString.StringSubstr(t2, 0, c2));
+                        int m2 = (int)MqlString.StringToInteger(MqlString.StringSubstr(t2, c2 + 1));
+                        if (h1 < 0 || h1 > 23 || h2 < 0 || h2 > 23 || m1 < 0 || m1 > 59 || m2 < 0 || m2 > 59) continue;
+                        g_nwStartV66[g_nwNv66] = h1 * 60 + m1;
+                        g_nwEndV66[g_nwNv66] = h2 * 60 + m2;
+                        DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat("v4.66 news window %d: %02d:%02d-%02d:%02d server time - new entries blocked inside (InpNewsWinV66)", g_nwNv66 + 1, h1, m1, h2, m2));
+                        g_nwNv66++;
+                    }
+                }
+            }
+
             // MQL5:10055. v4.66 [V66-6]: listed index satellites at InpIdxHalfXV66.
             private double IdxHalfMultV66(int si)
             {
@@ -8474,15 +8670,6 @@ namespace EliteLiquidityScalper
                         g_ctx[si].enabled && g_ctx[si].isSyn);
             }
 
-            // MQL5:5776. Any enabled synthetic context in the universe?
-            private bool SYN_AnyLive()
-            {
-                if (!InpSynEnable) return false;
-                for (int i = 0; i < g_symCount && i < ElsConstants.MAX_SYMBOLS; i++)
-                    if (g_ctx[i].enabled && g_ctx[i].isSyn) return true;
-                return false;
-            }
-
             // MQL5:5785. Open positions on synthetic symbols (ours, by magic).
             private int SYN_OpenPositionCount()
             {
@@ -8645,13 +8832,6 @@ namespace EliteLiquidityScalper
                 why = MqlString.StringFormat("drift stand-down (next probe in <= %d min)",
                           MqlMath.MathMax(0, 240 - (int)((nowD - MqlMath.MathMax(0L, MqlTime.ToUnix(g_v501DrProbeUntil[si]))) / 60)));
                 return 0.0;
-            }
-
-            // MQL5:13951. (symbol,archetype) -> CEG cohort cell (pure indexer).
-            private int CEG_Cell(int si, int arch)
-            {
-                if (si < 0 || si >= ElsConstants.MAX_SYMBOLS || arch <= 0 || arch >= ElsConstants.ARCH_COUNT) return -1;
-                return si * ElsConstants.CEG_AK + arch;
             }
 
             // MQL5:14553. Rolling decayed mean over charged fleet R (cold = 0.0).
@@ -14732,6 +14912,23 @@ namespace EliteLiquidityScalper
             partial void V88LazyHourBooks();
             partial void SnapshotAccountState();
             partial void DecayConsecLossStreak();
+            private int g_awConsecDecay = 0;   // MQL5:11325 time-based streak-level decays applied
+
+            // MQL5:15840 (PortfolioPass inline block, structural twin). v4.58
+            // [R2]: one streak level decays per InpConsecDecayMin minutes
+            // without a new loss - without this the post-loss x0.25 budget lock
+            // has no time exit (the 3.7-day paralysis). AUDIT (SR-046): this
+            // D8-labelled seam is in-run safety logic - implemented now.
+            partial void DecayConsecLossStreak()
+            {
+                if (InpConsecDecayEnable && g_consecLosses > 0 && MqlTime.ToUnix(g_lastLossTime) > 0 &&
+                    (long)(TimeCurrent() - g_lastLossTime).TotalSeconds >= (long)InpConsecDecayMin * 60)
+                {
+                    g_consecLosses--;
+                    g_awConsecDecay++;
+                    g_lastLossTime = TimeCurrent();
+                }
+            }
             partial void FVGRTick();
             partial void CEG_Housekeeping();
             partial void CheckDailyDrawdown();
@@ -14787,7 +14984,7 @@ namespace EliteLiquidityScalper
                 HandleDailyReset();
                 // v4.58 [R2]: consecutive-loss evidence decays with time (see MQL5
                 // comment at :15829 - the full rationale rides the D8 owner).
-                DecayConsecLossStreak();   // seam (D8)
+                DecayConsecLossStreak();   // AUDIT SR-046: implemented (was D8-labelled seam)
                 UpdateSessionInfo();               // global quality + per-symbol KZ events
                 FVGRTick();                        // v4.56 [P2.1]: resolve FVG_RETEST shadow entries
                 CEG_Housekeeping();                // v4.90 [CEG]: shadow resolution, decay, state re-evaluation

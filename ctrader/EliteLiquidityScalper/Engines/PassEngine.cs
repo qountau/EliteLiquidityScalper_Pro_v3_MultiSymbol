@@ -26,6 +26,23 @@ namespace EliteLiquidityScalper
         partial void V88LazyHourBooks();
         partial void SnapshotAccountState();
         partial void DecayConsecLossStreak();
+        private int g_awConsecDecay = 0;   // MQL5:11325 time-based streak-level decays applied
+
+        // MQL5:15840 (PortfolioPass inline block, structural twin). v4.58
+        // [R2]: one streak level decays per InpConsecDecayMin minutes
+        // without a new loss - without this the post-loss x0.25 budget lock
+        // has no time exit (the 3.7-day paralysis). AUDIT (SR-046): this
+        // D8-labelled seam is in-run safety logic - implemented now.
+        partial void DecayConsecLossStreak()
+        {
+            if (InpConsecDecayEnable && g_consecLosses > 0 && MqlTime.ToUnix(g_lastLossTime) > 0 &&
+                (long)(TimeCurrent() - g_lastLossTime).TotalSeconds >= (long)InpConsecDecayMin * 60)
+            {
+                g_consecLosses--;
+                g_awConsecDecay++;
+                g_lastLossTime = TimeCurrent();
+            }
+        }
         partial void FVGRTick();
         partial void CEG_Housekeeping();
         partial void CheckDailyDrawdown();
@@ -81,7 +98,7 @@ namespace EliteLiquidityScalper
             HandleDailyReset();
             // v4.58 [R2]: consecutive-loss evidence decays with time (see MQL5
             // comment at :15829 - the full rationale rides the D8 owner).
-            DecayConsecLossStreak();   // seam (D8)
+            DecayConsecLossStreak();   // AUDIT SR-046: implemented (was D8-labelled seam)
             UpdateSessionInfo();               // global quality + per-symbol KZ events
             FVGRTick();                        // v4.56 [P2.1]: resolve FVG_RETEST shadow entries
             CEG_Housekeeping();                // v4.90 [CEG]: shadow resolution, decay, state re-evaluation

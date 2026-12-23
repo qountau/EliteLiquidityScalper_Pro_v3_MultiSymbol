@@ -30,13 +30,14 @@ namespace EliteLiquidityScalper
         private double _balance;
         private double _freeMargin;
 
-        // ---- scan cadence (mirrors SCAN_SLOW_MS/SCAN_FAST_MS + hysteresis) ----
-        // D3 seam: UpdateScanPeriod (adaptive 1 Hz / 250 ms flip) reads/writes
-        // these. Suppression is temporary and is removed when D3 lands (SR-023).
-#pragma warning disable 169, 414
+        // ---- scan cadence (twins g_scanPeriodMs/g_scanLastFlip, MQL5:5356-5357) ----
+        // v4.20 adaptive-scan state, flipped by UpdateScanPeriod (below).
+        // AUDIT (SR-046): the stale "removed when D3 lands" suppression is
+        // retired - the fields are now consumed; scan telemetry added.
         private int _scanPeriodMs = 1000;
         private long _scanLastFlipUnix;
-#pragma warning restore 169, 414
+        private ulong _scanUsSum = 0;   // MQL5:5395 OnTimer scan-pass microsecond sum
+        private int _scanPasses = 0;    // MQL5:5396 scan passes measured
 
         protected override void OnStart()
         {
@@ -89,7 +90,17 @@ namespace EliteLiquidityScalper
 
         protected override void OnTick()
         {
-            // MQL5:15701 OnTick — chart-symbol fast path + account refresh + panel.
+            // MQL5:15701. Single-symbol mode (InpMultiSymbol=false) runs the
+            // full portfolio context every tick (v2 behaviour); multi-symbol
+            // stays cheap: account refresh + chart-symbol fast path + panel.
+            // AUDIT (SR-046): the single-symbol branch was missing.
+            if (!InpMultiSymbol)
+            {
+                PortfolioPass();
+                ChartSymbolFastPass();
+                PanelUpdate(false);
+                return;
+            }
             RefreshAccountSnapshot();
             ChartSymbolFastPass();
             PanelFastUpdate();
@@ -98,7 +109,15 @@ namespace EliteLiquidityScalper
         protected override void OnTimer()
         {
             // MQL5:15767 OnTimer — full portfolio pass. Re-armed adaptively by
-            // UpdateScanPeriod (250 ms fast mode near triggers).
+            // UpdateScanPeriod (250 ms fast mode near triggers). Order mirrors
+            // the EA exactly (GMT/news refresh precede the portfolio pass).
+            // AUDIT (SR-046): GMT/news head added; HousekeepingTick (the V74
+            // sweep vehicle) intentionally stays LAST - the Friday-late entry
+            // veto (UpdateSessionInfo, both trees) makes the sweep order
+            // harmless, and the sweep latch is once-per-Friday either way.
+            if (g_gmtAuto)
+                g_gmtOffset = (int)(TimeTradeServer() - TimeGMT()).TotalSeconds;
+            NewsRefresh(false);
             PortfolioPass();
             SymbolPassLoop();
             DrawSchedulerTick();
@@ -137,5 +156,91 @@ namespace EliteLiquidityScalper
         partial void PanelUpdate(bool force);
         partial void UpdateScanPeriod();
         partial void HousekeepingTick();
+
+        // MQL5:15777-15793 (OnTimer symbol loop, structural twin). The GMT
+        // refresh + NewsRefresh ride the OnTimer head above (MQL5:15769-74);
+        // PortfolioPass / DrawSchedulerTick / DiagHeartbeatTick / PanelUpdate
+        // / UpdateScanPeriod / HousekeepingTick are sequenced by the shell,
+        // so this twin covers ONLY the per-symbol scan loop + telemetry.
+        // SMC15_Update (MQL5:15781 hook 3) is NOT repeated here: C# SymPass
+        // owns it. Governor housekeepings + PosStateHousekeeping
+        // (MQL5:15805-15810) are D8-owned and will sequence their own shell
+        // calls when they land. AUDIT (SR-046): this seam was open since D1
+        // (SymPass had zero callers) - no symbol was ever scanned.
+        partial void SymbolPassLoop()
+        {
+            ulong scanUs0 = MqlPerf.GetMicrosecondCount();
+            for (int i = 0; i < g_symCount; i++)
+            {
+                if (!g_ctx[i].enabled) continue;
+                // (MQL5:15781 hook 3 lives inside C# SymPass.)
+                if (i == g_chartCtxIdx)
+                    g_drawDirty |= ElsConstants.DRAW_SMC15;
+                if (g_ctx[i].scanEnabled)
+                    SymPass(i, true);
+                else
+                    SymPass(i, false);   // managed-only: engines + management, no entries
+            }
+            _scanUsSum += (MqlPerf.GetMicrosecondCount() - scanUs0);
+            _scanPasses++;
+        }
+
+        // MQL5:15701/15724 (OnTick chart leg, structural twin). Per-tick
+        // precision for the chart symbol. SymPass self-guards disabled
+        // contexts, so the single-symbol branch (idx-only guard in MQL5)
+        // and the multi branch (idx+enabled) behave identically here; the
+        // Length guard is hardening with no behaviour change on valid idx.
+        // AUDIT (SR-046): open seam - OnTick was account-refresh-only.
+        partial void ChartSymbolFastPass()
+        {
+            if (g_chartCtxIdx >= 0 && g_chartCtxIdx < g_ctx.Length && g_ctx[g_chartCtxIdx].enabled)
+                SymPass(g_chartCtxIdx, true);
+        }
+
+        // MQL5:15729. v4.20 adaptive computation frequency: 1 Hz idle, 250 ms
+        // when any armed candidate nears its trigger. TRUE port; the re-arm
+        // uses Timer.Start(TimeSpan) per SR-004 (NOT verified against a real
+        // cTrader build - one-line fallback documented in SR-004). Flip
+        // journals are audit additions (hysteresis-bounded, so the cadence
+        // is observable in the log). AUDIT (SR-046): open seam - pinned 1 Hz.
+        partial void UpdateScanPeriod()
+        {
+            if (!InpAdaptiveScanOn) return;
+            bool approach = false;
+            for (int i = 0; i < g_symCount && !approach; i++)
+            {
+                if (!g_ctx[i].enabled || !g_ctx[i].scanEnabled) continue;
+                double atr = g_ctx[i].atr;
+                if (atr <= 0.0) continue;
+                for (int k = 0; k < g_ctx[i].candCount; k++)
+                {
+                    if (g_ctx[i].cands[k].state != ENUM_CAND_STATE.CAND_ACTIVE) continue;
+                    if (EE_IsProbing(i, k)) { approach = true; break; }
+                    if (g_ctx[i].cands[k].trig == ENUM_TRIG.TRIG_MARKET) { approach = true; break; }
+                    double px = (g_ctx[i].cands[k].dir > 0) ? g_ctx[i].tick.Ask : g_ctx[i].tick.Bid;
+                    if (px <= 0.0) continue;
+                    if (MqlMath.MathAbs(px - g_ctx[i].cands[k].trig_level) <= ElsConstants.SCAN_APPROACH_ATR * atr)
+                    { approach = true; break; }
+                }
+            }
+            int want = approach ? ElsConstants.SCAN_FAST_MS : ElsConstants.SCAN_SLOW_MS;
+            long now = MqlTime.ToUnix(TimeCurrent());
+            if (want == ElsConstants.SCAN_FAST_MS && _scanPeriodMs != ElsConstants.SCAN_FAST_MS)
+            {
+                _scanPeriodMs = ElsConstants.SCAN_FAST_MS;
+                _scanLastFlipUnix = now;
+                Timer.Start(TimeSpan.FromMilliseconds(ElsConstants.SCAN_FAST_MS));
+                _log.Print("ELS3 SCAN: fast mode 250 ms (candidate within " +
+                    MqlString.DoubleToString(ElsConstants.SCAN_APPROACH_ATR, 2) + "xATR of trigger)");
+            }
+            else if (want == ElsConstants.SCAN_SLOW_MS && _scanPeriodMs != ElsConstants.SCAN_SLOW_MS &&
+                     now - _scanLastFlipUnix >= ElsConstants.SCAN_SLOW_AFTER_SEC)
+            {
+                _scanPeriodMs = ElsConstants.SCAN_SLOW_MS;
+                _scanLastFlipUnix = now;
+                Timer.Start(TimeSpan.FromMilliseconds(ElsConstants.SCAN_SLOW_MS));
+                _log.Print("ELS3 SCAN: idle mode 1 Hz (clear runway)");
+            }
+        }
     }
 }

@@ -43,9 +43,12 @@ REVIEWED_OK = {
 
 
 def main():
-    files = [f for f in subprocess.run(
-        ["git", "ls-files", str(ROOT)], capture_output=True, text=True
-    ).stdout.split() if f.endswith(".cs")]
+    # AUDIT repair: was `git ls-files` (tracked files only) - new untracked
+    # files were invisible, which is how the D6 CEG_Cell/SYN_AnyLive twins
+    # shipped as "dup 0". Scan the working tree instead (ROOT excludes the
+    # amalgam by construction; belt-and-braces name filter below).
+    files = [str(f) for f in sorted(ROOT.rglob("*.cs"))
+             if f.name != "EliteLiquidityScalperProV3.cBot.cs"]
     kinds = {}
     for f in files:
         t = pathlib.Path(f).read_text()
