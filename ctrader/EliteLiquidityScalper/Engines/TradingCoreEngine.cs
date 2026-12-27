@@ -77,8 +77,17 @@ namespace EliteLiquidityScalper
         // v4.30 meta weights (D8 owns loader; loaded=false = fail-open)
         private MetaWeights g_meta = new MetaWeights(); // MQL5:4560 meta model (default = unloaded)
         // cTrader check-1 gate: live connection + fresh account snapshot.
-        private bool _connected = false;                // set by RefreshAccountSnapshot (D5b owns the writer)
+        // v5.02 [CG]: the v5.01 port declared these "set by RefreshAccountSnapshot"
+        // but never wrote them, so preflight check-1 failed conn=0 forever and
+        // every valid setup died as REJ_BROKER (permanent). Account truth is the
+        // single writer now (a usable snapshot = the trading session is live);
+        // a REAL ErrorCode.Disconnected send retcode can close it again (below).
+        private bool _connected = false;                // written by RefreshAccountSnapshot (single writer)
         private bool _accountReady = false;             // balance/equity snapshot valid
+        // v5.02 [CG] Connection Governor state: adaptive fail-closed hold ladder.
+        private int _connFaults = 0;                    // consecutive Disconnected retcodes
+        private DateTime _connHoldUntil = MqlTime.FromUnix(0);  // gate closed until (Unix0 = open)
+        private DateTime _connLastOk = MqlTime.FromUnix(0);      // last confirmed fill time
 
         // D5a: re-init-safe state reset (mirrors AC_ModuleInit/VP_ModuleInit).
         partial void ModuleInitD5()
@@ -119,6 +128,7 @@ namespace EliteLiquidityScalper
             for (int i = 0; i < g_cegState.Length; i++) g_cegState[i] = ElsConstants.CEG_LIVE;
             g_meta = new MetaWeights();
             _connected = false; _accountReady = false;
+            _connFaults = 0; _connHoldUntil = MqlTime.FromUnix(0); _connLastOk = MqlTime.FromUnix(0);
         }
 
         // === consumed-only extern surface (TRUE ports, MQL5 bodies) ===
@@ -382,7 +392,8 @@ namespace EliteLiquidityScalper
 
             // regime gate: stretching the pool target only pays on trend/expansion
             // tape - in chop the MFE evidence itself shrinks and winners die early
-            if (mult > 1.0 && S.regime != ENUM_REGIME.REGIME_TRENDING && S.regime != ENUM_REGIME.REGIME_EXPANSION)
+            // SR-054 (CS0019): S.regime is int-stored ENUM_REGIME - (int) casts.
+            if (mult > 1.0 && S.regime != (int)ENUM_REGIME.REGIME_TRENDING && S.regime != (int)ENUM_REGIME.REGIME_EXPANSION)
                 mult = 1.0;
             mult = MqlMath.Clamp(mult, InpRRC_TPMin, InpRRC_TPMax);
 
@@ -446,9 +457,14 @@ namespace EliteLiquidityScalper
             // --- check 1: broker / terminal permissions (per symbol) ------
             // cTrader: no per-symbol trade-mode / terminal flags; the live
             // connection + account snapshot is the equivalent gate.
-            bool broker_ok = _connected && _accountReady;
+            // v5.02 [CG]: account truth opens it (RefreshAccountSnapshot is the
+            // writer); the adaptive Disconnected hold ladder can close it.
+            bool connHold = (_connHoldUntil > TimeCurrent());
+            bool broker_ok = _connected && _accountReady && !connHold;
             PfRec(ref report, ENUM_REJECT.REJ_BROKER, broker_ok ? 1 : -1,
-                  "mode=FULL conn=" + (_connected ? "1" : "0"));
+                  "mode=FULL conn=" + (_connected ? "1" : "0") +
+                  (connHold ? " hold=" + MqlString.IntegerToString((int)(_connHoldUntil - TimeCurrent()).TotalSeconds) + "s fault#" + MqlString.IntegerToString(_connFaults) : "") +
+                  " acct=" + (_accountReady ? "1" : "0"));
             if (!broker_ok && first_fail == ENUM_REJECT.REJ_NONE) first_fail = ENUM_REJECT.REJ_BROKER;
 
             // --- check 2: session ------------------------------------------

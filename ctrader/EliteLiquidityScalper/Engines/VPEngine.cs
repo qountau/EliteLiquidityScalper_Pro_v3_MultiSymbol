@@ -465,18 +465,21 @@ namespace EliteLiquidityScalper
                 for (int i = 0; i < ElsConstants.MAX_SYMBOLS; i++) g_vpEng[i] = null;
                 return;
             }
-            int live = 0; long folds = 0, prevw = 0;
+            int live = 0; long folds = 0;
             for (int i = 0; i < ElsConstants.MAX_SYMBOLS; i++)
             {
                 if (g_vpEng[i] == null) continue;
                 if (g_vpEng[i].lastFoldedBar > Unix0) live++;
                 folds += g_vpEng[i].folds;
-                prevw += g_vpEng[i].previews;
                 g_vpEng[i] = null;
             }
+            // SR-054: previews now come from g_vpPreviewTotal (delta-gated at the
+            // sole FoldFormingPreview call site in VP_OnSubBarPreview; reset
+            // together with the engines in VP_ModuleInit) - identical value to
+            // the old per-engine sum by construction.
             _log.Print(string.Format("ELS3 v4.97 VOLUME PROFILE report: engines={0} folds={1} previews={2} " +
                         "| archetype: detect={3} armed={4} fired={5} | viz cycles={6} | levels=P90 VA70 HVN/LVN",
-                        live, (int)folds, (int)prevw,
+                        live, (int)folds, g_vpPreviewTotal,
                         g_vpArchDetect, g_vpArchArmed, g_vpArchFired, g_vpDrawCycles));
         }
 
@@ -552,7 +555,14 @@ namespace EliteLiquidityScalper
             if (nm1 > 0)
                 ft = g_ctx[si].m1[0].Time;
             if (ft <= Unix0) return;
+            // SR-054 (CS0414): count via the engine's own delta - FoldFormingPreview
+            // early-returns (vol<=0 / no committed session yet) WITHOUT previews++,
+            // so a blind g_vpPreviewTotal++ could diverge from the per-engine sum
+            // by exactly those no-op calls. Delta-gating keeps the VP_Deinit
+            // report value identical to the old sum by construction.
+            long prevBefore = g_vpEng[si].previews;
             g_vpEng[si].FoldFormingPreview(ft, lo, hi, vol, InpVPSubClockFoldV97);
+            if (g_vpEng[si].previews != prevBefore) g_vpPreviewTotal++;
             if (g_chartCtxIdx == si)
                 g_drawDirty |= ElsConstants.DRAW_VP;              // live preview moves the profile
         }

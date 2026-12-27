@@ -314,7 +314,9 @@ namespace EliteLiquidityScalper
         private PosStateRec[] g_posState;
         private int g_posStateRecs = 0;
         private int g_posStateRestored = 0;
-        private int g_posStateHistSL = 0;   // always 0 on cTrader (rung 2 unavailable, SR-041)
+        // SR-054: g_posStateHistSL REMOVED (CS0414) - structurally always 0 on
+        // cTrader (MT5-history rung 2 unavailable, SR-041); write-only constant
+        // with no reader. Re-add if a cTrader history rung ever lands.
         private bool g_posStateLoaded = false;
         private bool g_posStateDirty = false;
         private DateTime g_posStateLastSave;
@@ -446,7 +448,7 @@ namespace EliteLiquidityScalper
             // ring / dedup / state-file / legacy-book / stat / fleet / guard resets.
             g_pendingFillCount = 0; g_pfSeqNext = 0;
             g_seenIdx = 0; g_seenCount = 0;
-            g_posStateRecs = 0; g_posStateRestored = 0; g_posStateHistSL = 0;
+            g_posStateRecs = 0; g_posStateRestored = 0;
             g_posStateLoaded = false; g_posStateDirty = false;
             g_ddCloseDone = false; g_recovered = false;
             g_openLots = 0.0; g_openRisk = 0.0; g_riskInPlayPct = 0.0; g_symbolsWithPos = 0;

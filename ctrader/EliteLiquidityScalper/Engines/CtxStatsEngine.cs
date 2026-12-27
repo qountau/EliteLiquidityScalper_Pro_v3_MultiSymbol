@@ -201,7 +201,11 @@ namespace EliteLiquidityScalper
             int samples = 0;
             int liqCls = SetupLiqClass(S, c);
             double qScore = (c.pre_adj_score > 0.0) ? c.pre_adj_score : preScore;
-            int qBand = (int)MqlMath.Clamp(MqlMath.MathFloor(qScore / 25.0), 0, 3);
+            // SR-055: a NaN score would slip Clamp (both comparisons false)
+            // and throw OverflowException on the checked (int) cast; band 0
+            // is the fail-safe cold cell. No change for finite scores.
+            int qBand = double.IsNaN(qScore) ? 0
+                        : (int)MqlMath.Clamp(MqlMath.MathFloor(qScore / 25.0), 0, 3);
             int rrBand = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0, 3) : -1;
             int symIdx = (S.selfIdx >= 0) ? S.selfIdx : -1;
             double e = 0.0;

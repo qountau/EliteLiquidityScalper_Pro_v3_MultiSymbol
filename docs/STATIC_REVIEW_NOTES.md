@@ -652,3 +652,38 @@ session resumed on a fresh clone; mql5_reference/*.mq5 was never committed
 (by design) and did not survive the snapshot - MQL5-diff auditing needs it
 re-supplied; compilation work is unaffected. Status: FIXED + VERIFIED
 (static 0 / dup 0 / math holds / parse 0 ERROR x39 / rules negative-controlled)
+
+### SR-056 - v5.03 adoption: user build (Drive 12Ky7..., main:8311780) ported into tree
+The user supplied EliteLiquidityScalperProV3_v5.03.cs (1,437,249 B, CRLF, no
+trailing newline) via main-branch upload; Drive connector returns file bytes
+only as chat text, so bytes were taken with `git show origin/main:path`
+after the user uploaded there. CR-stripped diff vs the 76b6e03 amalgam: 31
+code hunks / 202 changed lines, all additive over our tree - every 76b6e03
+compile-fix marker present with identical counts (ModuleInitD5b x3,
+System.IO.File x5, ?? TechnicalError x1, zq=null, (int)S.htfBias x11), so
+v5.03 is a strict descendant and nothing regressed. Content: (a) v5.02 [CG]
+Connection Governor - RefreshAccountSnapshot becomes the single writer for
+_connected/_accountReady (v5.01 shipped a dead writer: conn=0 forever ->
+REJ_BROKER on every setup -> 0 orders), plus ConnFault/ConnHealed adaptive
+hold ladder (15/30/60/120/300 s) on real Disconnected retcodes, gate
+self-test banner, broker_ok hold wiring (RobotShell/Exec/TradingCore/
+MarketData); (b) SR-055 checked-arithmetic runtime fixes from the 2026-12-23
+user runtime (cTrader compiles CHECKED): SaturateToLong for the %d/%u
+formatter + unchecked ulong cast (MqlCompat), unchecked IFVG signature
+multiply - overflowed at ifvgCount~13, aborting every pass mid-backfill
+(BarPassEngine), NaN->band-0 guards on both qBand sites (CtxStats/Exec),
+V66ParseInit_IdxNews moved AFTER the g_idxHalfV66/g_nw* allocations - was an
+OnStart NRE aborting before INIT COMPLETE (Exec); (c) SR-054 warning cleanup:
+BREAKOUT/SMC15/PLEB/IFVG teardown-telemetry reads, g_posStateHistSL +
+SMC15_blocks field removals (zero code refs remain - only the removal
+comments), (int) casts on two S.regime-vs-ENUM_REGIME sites (Score/
+TradingCore), g_vpPreviewTotal delta-gated counter replacing the per-engine
+previews sum (VPEngine). Port method: tools/port_v503.py applied the 31
+hunks mechanically (amalgam indent stripped, old-block required EXACTLY ONCE
+per file - two transcription misses were caught by its own guards and fixed
+before any write), then tools/amalgamate.py rebuilt. Proof of fidelity: the
+fresh amalgam is CR-stripped IDENTICAL to the user's v5.03 bytes except the
+trailing newline (kept: repo LF convention + builder always terminates the
+file; cTrader/paste agnostic) - diff shows only `\ No newline`. All new
+identifiers match v5.03 occurrence counts exactly. Status: ADOPTED +
+VERIFIED (static 0 / dup 0 / math ALL HOLD / parse 0 ERROR x39).

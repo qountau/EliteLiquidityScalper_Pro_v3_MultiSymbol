@@ -118,6 +118,35 @@ namespace EliteLiquidityScalper
         private DateTime TimeTradeServer() { return Server.Time; }
 
         // ================= DIAGLOG (minimal; full ring/file in D10) =================
+        // ================= v5.02 [CG] CONNECTION GOVERNOR =================
+        // Adaptive fail-closed hold ladder for REAL disconnections. Escalation:
+        // 15s -> 30s -> 60s -> 120s -> 300s on consecutive Disconnected retcodes;
+        // a confirmed fill (ConnHealed) fully resets the ladder; an expired hold
+        // self-clears on the next account refresh (no flapping: the platform
+        // suspends a disconnected cBot anyway - this only polices send retcodes).
+        private void ConnFault()
+        {
+            _connFaults++;
+            int[] ladder = { 15, 30, 60, 120, 300 };         // seconds, fail-closed
+            int idx = (_connFaults <= ladder.Length) ? (_connFaults - 1) : (ladder.Length - 1);
+            _connHoldUntil = TimeCurrent().AddSeconds(ladder[idx]);
+            string since = (_connLastOk > MqlTime.FromUnix(0))
+                ? " lastFill=" + MqlString.IntegerToString((long)(TimeCurrent() - _connLastOk).TotalSeconds) + "s ago"
+                : " (no confirmed fill this run)";
+            DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat(
+                "v5.02 CONNECTION GOVERNOR: Disconnected retcode #%d - gate CLOSED %d s (ladder 15/30/60/120/300, healed by a confirmed fill)%s",
+                _connFaults, ladder[idx], since));
+        }
+
+        private void ConnHealed()
+        {
+            if (_connFaults == 0 && _connHoldUntil <= MqlTime.FromUnix(0)) return;   // nothing to heal
+            _connFaults = 0;
+            _connHoldUntil = MqlTime.FromUnix(0);
+            _connLastOk = TimeCurrent();
+            DiagLog(ElsConstants.DIAG_SYS, "-", "v5.02 CONNECTION GOVERNOR: confirmed fill - gate OPEN (ladder reset)");
+        }
+
         private void DiagLog(int sev, string sym, string msg)
         {
             if (!InpDiagEnabled && sev != ElsConstants.DIAG_ERR) return;

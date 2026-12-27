@@ -208,7 +208,14 @@ namespace EliteLiquidityScalper
                 _log.Print(MqlString.StringFormat(
                    "V88 P4 WALK-FORWARD HOUR BOOK armed: the static hour mask '%s' is SUPERSEDED (profile un-LOCKED - October's outcome-fitted book no longer binds unseen tapes; hour-book derivation deferred to D8, books read cold-open)",
                    InpHourMaskV68));
-            V66ParseInit_IdxNews();
+            // SR-055 (OnStart NullReferenceException, user runtime
+            // 2026-12-23): V66ParseInit_IdxNews() WRITES g_idxHalfV66 /
+            // g_nwStartV66 / g_nwEndV66 - it was called here, BEFORE those
+            // arrays were allocated below. With the default specs
+            // (InpIdxHalfV66="US30", InpNewsWinV66="15:28-16:05") the parse
+            // dereferenced null arrays and aborted OnStart right after the
+            // V88 banner (INIT COMPLETE never printed, Timer.Start never
+            // armed). The call now runs AFTER the allocation block.
             int mx = ElsConstants.MAX_SYMBOLS;
             g_sendBlockUntil = new DateTime[mx];
             g_awMarginStreak = new int[mx];
@@ -247,6 +254,7 @@ namespace EliteLiquidityScalper
             g_acPendHead = 0;
             g_acPlanMode = new int[mx, 5];
             g_acLatEwma = new double[mx];
+            V66ParseInit_IdxNews();   // SR-055: AFTER the g_idxHalfV66/g_nw* allocations above
 
             g_atBanStreak = 0; g_atBanUntil = Unix0; g_atBanEvents = 0;
             g_awMktClosed = 0;
@@ -323,6 +331,12 @@ namespace EliteLiquidityScalper
         partial void ModuleDeinitD6()
         {
             // No files/handles/timers owned; the ledger flushes shared state.
+            // SR-054 (CS0414): V500 PLEB read-path counters. The charge writer is
+            // D8-owned (see the PLEB state block), so values are true-to-field
+            // (0 until the D8 governor port lands) - read as teardown telemetry
+            // instead of remaining write-only fields.
+            _log.Print("ELS3 V500 PLEB counters (D8 writer pending): degr=" + g_v500PlebDegr +
+                       " logT=" + g_v500PlebLogT);
         }
 
         // ================= PART 2: D8 SEAMS (SR-040) =================
@@ -1321,6 +1335,7 @@ namespace EliteLiquidityScalper
                 _lastSendRetcode = TRADE_RETCODE_DONE;
                 _lastSendError = "";
                 _lastOrderTicket = (res.Position != null) ? (ulong)res.Position.Id : (ulong)0;
+                ConnHealed();                                  // v5.02 [CG]: confirmed fill = gate re-open
                 return true;
             }
             // Error map (ErrorCode ref: TechnicalError/BadVolume/NoMoney/
@@ -1332,7 +1347,10 @@ namespace EliteLiquidityScalper
                 case ErrorCode.NoMoney: _lastSendRetcode = TRADE_RETCODE_NO_MONEY; _lastSendError = " cT:NoMoney"; break;
                 case ErrorCode.MarketClosed: _lastSendRetcode = TRADE_RETCODE_MARKET_CLOSED; _lastSendError = " cT:MarketClosed"; break;
                 case ErrorCode.BadVolume: _lastSendRetcode = TRADE_RETCODE_INVALID_VOLUME; _lastSendError = " cT:BadVolume"; break;
-                case ErrorCode.Disconnected: _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected"; break;
+                case ErrorCode.Disconnected:
+                    _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected";
+                    ConnFault();                              // v5.02 [CG]: escalate the adaptive hold ladder
+                    break;
                 case ErrorCode.EntityNotFound: _lastSendRetcode = TRADE_RETCODE_INVALID; _lastSendError = " cT:EntityNotFound"; break;
                 default: _lastSendRetcode = TRADE_RETCODE_ERROR; _lastSendError = " cT:TechnicalError"; break;
             }
@@ -1356,12 +1374,13 @@ namespace EliteLiquidityScalper
                 if (res.Error == ErrorCode.NoMoney) ecLeg = "NoMoney";
                 else if (res.Error == ErrorCode.MarketClosed) ecLeg = "MarketClosed";
                 else if (res.Error == ErrorCode.BadVolume) ecLeg = "BadVolume";
-                else if (res.Error == ErrorCode.Disconnected) ecLeg = "Disconnected";
+                else if (res.Error == ErrorCode.Disconnected) { ecLeg = "Disconnected"; ConnFault(); }
                 else if (res.Error == ErrorCode.EntityNotFound) ecLeg = "EntityNotFound";
                 DiagLog(ElsConstants.DIAG_ERR, "-", "V76 burst slice FAILED cT:" + ecLeg +
                       " (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
                 return;
             }
+            ConnHealed();                                  // v5.02 [CG]: confirmed async fill = gate re-open
             if (InpVerboseLogs)
                 _log.Print("ELS3 EXEC: V76 burst slice filled (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
         }
@@ -1771,8 +1790,10 @@ namespace EliteLiquidityScalper
                 // v4.20: entry-time context snapshot (rich statistics + meta v2)
                 g_pos[g_posCount].ctx_regime = S.regime;
                 g_pos[g_posCount].ctx_liq_class = SetupLiqClass(S, c);
-                g_pos[g_posCount].ctx_q_band = (int)MqlMath.Clamp(MqlMath.MathFloor(
-                                           (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score) / 25.0), 0.0, 3.0);
+                // SR-055: NaN score guard (see CtxStatsEngine.qBand) - band 0.
+                double qsBandNow = (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score);
+                g_pos[g_posCount].ctx_q_band = double.IsNaN(qsBandNow) ? 0
+                        : (int)MqlMath.Clamp(MqlMath.MathFloor(qsBandNow / 25.0), 0.0, 3.0);
                 g_pos[g_posCount].ctx_rr_band = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0.0, 3.0) : -1;
                 g_pos[g_posCount].banked_money = 0.0;
                 g_pos[g_posCount].meta_label_time = Unix0;

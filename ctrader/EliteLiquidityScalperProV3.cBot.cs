@@ -4003,16 +4003,30 @@ namespace EliteLiquidityScalper
                 if (a is long) return (long)a;
                 if (a is int) return (int)a;
                 if (a is uint) return (uint)a;
-                if (a is ulong) return (long)(ulong)a;
+                if (a is ulong) return unchecked((long)(ulong)a);
                 if (a is short) return (short)a;
                 if (a is byte) return (byte)a;
-                if (a is double) return (long)(double)a;
+                // SR-055: saturating double->long. A bare (long) cast throws
+                // OverflowException under cTrader's checked compilation for
+                // NaN/+/-Inf/huge operands reaching a %d/%u format; MQL5-style
+                // saturation (NaN->0) keeps the formatter total. Identical
+                // result for every in-range finite input.
+                if (a is double) return SaturateToLong((double)a);
                 if (a is bool) return ((bool)a) ? 1 : 0;
                 if (a is DateTime) return MqlTime.ToUnix((DateTime)a);
                 if (a is Enum) return Convert.ToInt64(a, Inv);
                 long v;
                 if (long.TryParse(Convert.ToString(a, Inv), NumberStyles.Any, Inv, out v)) return v;
                 return 0;
+            }
+
+            // SR-055: MQL5-saturating double->long for the %d/%u formatter path.
+            private static long SaturateToLong(double v)
+            {
+                if (double.IsNaN(v)) return 0L;
+                if (v >= 9223372036854775807.0) return long.MaxValue;
+                if (v <= -9223372036854775808.0) return long.MinValue;
+                return (long)v;
             }
 
             private static double ToDouble(object a)
@@ -4182,7 +4196,7 @@ namespace EliteLiquidityScalper
                 _log = new MqlLog(this);
 
                 // MQL5:15052 OnInit — version guard banner first (v4.61 deployment guard).
-                _log.Print("ELS3 v5.01-cT: EliteLiquidityScalper Pro v3 MultiSymbol (cTrader port) starting.");
+                _log.Print("ELS3 v5.03-cT: EliteLiquidityScalper Pro v3 MultiSymbol (cTrader port) starting.");
                 _log.Print(MqlString.StringFormat("ELS3 VERSION GUARD: executing cBot '%s' on %s %s | cTrader build parity target: MT5 v501",
                     "EliteLiquidityScalperProV3", Symbol.Name, Chart.TimeFrame.ToString()));
 
@@ -4205,6 +4219,16 @@ namespace EliteLiquidityScalper
                 }
 
                 RefreshAccountSnapshot();
+
+                // v5.03 [CG] GATE SELF-TEST: proves within the first seconds of the log
+                // that this build carries the Connection-Governor fix. v5.01 shipped a
+                // dead _connected writer: conn=0 forever -> REJ_BROKER on every valid
+                // setup -> 0 orders sent. If this line prints CLOSED on a live session,
+                // the fixed build is NOT the one running - redeploy.
+                _log.Print(MqlString.StringFormat(
+                    "ELS3 v5.03 GATE SELF-TEST: broker gate conn=%s acct=%s -> %s (expect OPEN on a live session)",
+                    _connected ? "1" : "0", _accountReady ? "1" : "0",
+                    (_connected && _accountReady) ? "OPEN" : "CLOSED"));
 
                 // MODULE INIT SEQUENCE (each module's Init is implemented in its own file):
                 //   01 ProfileAudit  02 Universe/aliases  03 SymbolContexts+data  04 Files/state
@@ -4278,11 +4302,18 @@ namespace EliteLiquidityScalper
             }
 
             // ---- account snapshot ----
+            // v5.02 [CG]: single writer for the check-1 gate flags. cTrader runs a
+            // cBot only on a live session and suspends it on connection loss (no
+            // MQL5 TERMINAL_CONNECTED twin exists - SR-045 parity note), so a usable
+            // account snapshot IS the "terminal connected" truth. A positive
+            // balance/equity/freeMargin means the snapshot is real, not a cold boot.
             private void RefreshAccountSnapshot()
             {
                 _equity = Account.Equity;
                 _balance = Account.Balance;
                 _freeMargin = Account.FreeMargin;
+                _connected = true;                                   // account truth: session is live
+                _accountReady = (_balance > 0.0 || _equity > 0.0 || _freeMargin > 0.0);
             }
 
             // ---- module attachment points (implemented per-module in later drops) ----
@@ -5659,10 +5690,21 @@ namespace EliteLiquidityScalper
                 if (S.selfIdx == g_chartCtxIdx)               // v4.48 [VIZ]: IFVG walk, cheap signature
                 {
                     ulong isig = (ulong)S.ifvgCount;
-                    for (int q = 0; q < S.ifvgCount; q++)
-                        isig = isig * 33 + (ulong)S.ifvgs[q].id * 7
-                             + (ulong)(S.ifvgs[q].state + 1) * 3
-                             + (ulong)(int)(S.ifvgs[q].retestPen * 100.0);
+                    // SR-055 (OnTick OverflowException, user runtime 2026-12-23):
+                    // cTrader compiles cBots with CHECKED arithmetic - this
+                    // signature multiply overflows ulong once ifvgCount reaches
+                    // ~13 (33^12 > 2^64/33), aborting every pass mid-backfill
+                    // (detection lines printed, then crash; warmup never
+                    // completed, so no candidate ever fired). MQL5 ulong wraps
+                    // silently; unchecked {} restores the exact MQL5 wrap
+                    // semantics - the value is only a change signature.
+                    unchecked
+                    {
+                        for (int q = 0; q < S.ifvgCount; q++)
+                            isig = isig * 33 + (ulong)S.ifvgs[q].id * 7
+                                 + (ulong)(S.ifvgs[q].state + 1) * 3
+                                 + (ulong)(int)(S.ifvgs[q].retestPen * 100.0);
+                    }
                     if (isig != g_ifvgVizSig)
                     {
                         g_ifvgVizSig = isig;
@@ -5942,7 +5984,11 @@ namespace EliteLiquidityScalper
                 int samples = 0;
                 int liqCls = SetupLiqClass(S, c);
                 double qScore = (c.pre_adj_score > 0.0) ? c.pre_adj_score : preScore;
-                int qBand = (int)MqlMath.Clamp(MqlMath.MathFloor(qScore / 25.0), 0, 3);
+                // SR-055: a NaN score would slip Clamp (both comparisons false)
+                // and throw OverflowException on the checked (int) cast; band 0
+                // is the fail-safe cold cell. No change for finite scores.
+                int qBand = double.IsNaN(qScore) ? 0
+                            : (int)MqlMath.Clamp(MqlMath.MathFloor(qScore / 25.0), 0, 3);
                 int rrBand = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0, 3) : -1;
                 int symIdx = (S.selfIdx >= 0) ? S.selfIdx : -1;
                 double e = 0.0;
@@ -6253,6 +6299,18 @@ namespace EliteLiquidityScalper
                 catch { /* teardown is best-effort */ }
                 g_telemH = MqlDefs.INVALID_HANDLE;
                 VP_Deinit();       // D4d: VP teardown + end-of-run report
+                // SR-054 (CS0414): breakout/AWARE + SMC15-gate counters. Writers for
+                // the brk*/awRiskBlow counters live in the unported D7 Manage ladder
+                // (stall scratch, risk-blow close accounting) and D8 diagnostics, so
+                // values are true-to-field (0 until those ports land) - read here as
+                // teardown telemetry instead of remaining write-only fields.
+                _log.Print(MqlString.StringFormat("ELS3 BREAKOUT counters (D7/D8 writers pending): hourBlock=%d hourLearn=%d stall=%d breakSusp=%d awRiskBlow=%d awRiskBlowMax=%s",
+                    g_brkHourBlockN, g_brkHourLearnN, g_brkStallN, g_brkBreakSusp, g_awRiskBlow,
+                    MqlString.DoubleToString(g_awRiskBlowMax, 2)));
+                _log.Print(MqlString.StringFormat("ELS3 SMC15 lastGate (D8 panel pending): sym=%s allowed=%d gateUnix=%s",
+                    SMC15_lastGateSym,
+                    (SMC15_lastGate != null && SMC15_lastGate.allowed) ? 1 : 0,
+                    MqlString.IntegerToString(MqlTime.ToUnix(SMC15_lastGateTime))));
             }
 
             // MQL5:8643. Opportunity-funnel stage counter (typed, bounded).
@@ -7991,7 +8049,14 @@ namespace EliteLiquidityScalper
                     _log.Print(MqlString.StringFormat(
                        "V88 P4 WALK-FORWARD HOUR BOOK armed: the static hour mask '%s' is SUPERSEDED (profile un-LOCKED - October's outcome-fitted book no longer binds unseen tapes; hour-book derivation deferred to D8, books read cold-open)",
                        InpHourMaskV68));
-                V66ParseInit_IdxNews();
+                // SR-055 (OnStart NullReferenceException, user runtime
+                // 2026-12-23): V66ParseInit_IdxNews() WRITES g_idxHalfV66 /
+                // g_nwStartV66 / g_nwEndV66 - it was called here, BEFORE those
+                // arrays were allocated below. With the default specs
+                // (InpIdxHalfV66="US30", InpNewsWinV66="15:28-16:05") the parse
+                // dereferenced null arrays and aborted OnStart right after the
+                // V88 banner (INIT COMPLETE never printed, Timer.Start never
+                // armed). The call now runs AFTER the allocation block.
                 int mx = ElsConstants.MAX_SYMBOLS;
                 g_sendBlockUntil = new DateTime[mx];
                 g_awMarginStreak = new int[mx];
@@ -8030,6 +8095,7 @@ namespace EliteLiquidityScalper
                 g_acPendHead = 0;
                 g_acPlanMode = new int[mx, 5];
                 g_acLatEwma = new double[mx];
+                V66ParseInit_IdxNews();   // SR-055: AFTER the g_idxHalfV66/g_nw* allocations above
 
                 g_atBanStreak = 0; g_atBanUntil = Unix0; g_atBanEvents = 0;
                 g_awMktClosed = 0;
@@ -8106,6 +8172,12 @@ namespace EliteLiquidityScalper
             partial void ModuleDeinitD6()
             {
                 // No files/handles/timers owned; the ledger flushes shared state.
+                // SR-054 (CS0414): V500 PLEB read-path counters. The charge writer is
+                // D8-owned (see the PLEB state block), so values are true-to-field
+                // (0 until the D8 governor port lands) - read as teardown telemetry
+                // instead of remaining write-only fields.
+                _log.Print("ELS3 V500 PLEB counters (D8 writer pending): degr=" + g_v500PlebDegr +
+                           " logT=" + g_v500PlebLogT);
             }
 
             // ================= PART 2: D8 SEAMS (SR-040) =================
@@ -9104,6 +9176,7 @@ namespace EliteLiquidityScalper
                     _lastSendRetcode = TRADE_RETCODE_DONE;
                     _lastSendError = "";
                     _lastOrderTicket = (res.Position != null) ? (ulong)res.Position.Id : (ulong)0;
+                    ConnHealed();                                  // v5.02 [CG]: confirmed fill = gate re-open
                     return true;
                 }
                 // Error map (ErrorCode ref: TechnicalError/BadVolume/NoMoney/
@@ -9115,7 +9188,10 @@ namespace EliteLiquidityScalper
                     case ErrorCode.NoMoney: _lastSendRetcode = TRADE_RETCODE_NO_MONEY; _lastSendError = " cT:NoMoney"; break;
                     case ErrorCode.MarketClosed: _lastSendRetcode = TRADE_RETCODE_MARKET_CLOSED; _lastSendError = " cT:MarketClosed"; break;
                     case ErrorCode.BadVolume: _lastSendRetcode = TRADE_RETCODE_INVALID_VOLUME; _lastSendError = " cT:BadVolume"; break;
-                    case ErrorCode.Disconnected: _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected"; break;
+                    case ErrorCode.Disconnected:
+                        _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected";
+                        ConnFault();                              // v5.02 [CG]: escalate the adaptive hold ladder
+                        break;
                     case ErrorCode.EntityNotFound: _lastSendRetcode = TRADE_RETCODE_INVALID; _lastSendError = " cT:EntityNotFound"; break;
                     default: _lastSendRetcode = TRADE_RETCODE_ERROR; _lastSendError = " cT:TechnicalError"; break;
                 }
@@ -9139,12 +9215,13 @@ namespace EliteLiquidityScalper
                     if (res.Error == ErrorCode.NoMoney) ecLeg = "NoMoney";
                     else if (res.Error == ErrorCode.MarketClosed) ecLeg = "MarketClosed";
                     else if (res.Error == ErrorCode.BadVolume) ecLeg = "BadVolume";
-                    else if (res.Error == ErrorCode.Disconnected) ecLeg = "Disconnected";
+                    else if (res.Error == ErrorCode.Disconnected) { ecLeg = "Disconnected"; ConnFault(); }
                     else if (res.Error == ErrorCode.EntityNotFound) ecLeg = "EntityNotFound";
                     DiagLog(ElsConstants.DIAG_ERR, "-", "V76 burst slice FAILED cT:" + ecLeg +
                           " (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
                     return;
                 }
+                ConnHealed();                                  // v5.02 [CG]: confirmed async fill = gate re-open
                 if (InpVerboseLogs)
                     _log.Print("ELS3 EXEC: V76 burst slice filled (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
             }
@@ -9554,8 +9631,10 @@ namespace EliteLiquidityScalper
                     // v4.20: entry-time context snapshot (rich statistics + meta v2)
                     g_pos[g_posCount].ctx_regime = S.regime;
                     g_pos[g_posCount].ctx_liq_class = SetupLiqClass(S, c);
-                    g_pos[g_posCount].ctx_q_band = (int)MqlMath.Clamp(MqlMath.MathFloor(
-                                               (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score) / 25.0), 0.0, 3.0);
+                    // SR-055: NaN score guard (see CtxStatsEngine.qBand) - band 0.
+                    double qsBandNow = (c.pre_adj_score > 0.0 ? c.pre_adj_score : c.score);
+                    g_pos[g_posCount].ctx_q_band = double.IsNaN(qsBandNow) ? 0
+                            : (int)MqlMath.Clamp(MqlMath.MathFloor(qsBandNow / 25.0), 0.0, 3.0);
                     g_pos[g_posCount].ctx_rr_band = (c.rr > 0.0) ? (int)MqlMath.Clamp(MqlMath.MathFloor(c.rr / 1.5), 0.0, 3.0) : -1;
                     g_pos[g_posCount].banked_money = 0.0;
                     g_pos[g_posCount].meta_label_time = Unix0;
@@ -11739,7 +11818,7 @@ namespace EliteLiquidityScalper
                 // QUALITY BREAK: the retest that admitted us was not defended.
                 if (InpIFVGQBreakExit && InpIFVGQRouter && S.ifvgs[ri].qComposite > 0.0 &&
                     S.ifvgs[ri].qComposite < InpIFVGQBreak && favR < affirmR * 0.80)
-                { g_ifvg5ExcExit++; return -1; }
+                { g_ifvg5ExcExit++; g_ifvg5VetoQBreak++; return -1; }   // SR-054: CS0414 counter now incremented at its evident site (sibling veto pattern)
 
                 // TIME DOUBT: dead capital after N bars.
                 if (InpIFVGDeadBars > 0 && S.ifvgs[ri].barsLive >= InpIFVGDeadBars &&
@@ -11817,10 +11896,11 @@ namespace EliteLiquidityScalper
                 if (!InpEnableIFVG) return;
                 string tail = InpIFVGShadowOnly ? MqlString.StringFormat(" shadowQualified=%d", g_ifvgShArm) : "";
                 string vtrap = MqlString.StringFormat(
-                   " v5[needle=%d absorb=%d drift=%d exhaust=%d late=%d secondary=%d spread=%d feed=%d dirCap=%d qbreakSeen=%d excExits=%d metalOff=%d]",
+                   " v5[needle=%d absorb=%d drift=%d exhaust=%d late=%d secondary=%d spread=%d feed=%d dirCap=%d qbreakSeen=%d excExits=%d metalOff=%d qBreakVeto=%d feedBad=%d]",
                    g_ifvg5VetoNeedle, g_ifvg5VetoAbsorb, g_ifvg5VetoDrift, g_ifvg5VetoExhaust,
                    g_ifvg5VetoLate, g_ifvg5VetoSecondary, g_ifvg5VetoSpread, g_ifvg5VetoFeed,
-                   g_ifvg5VetoPortDir, g_ifvg5QBreakSeen, g_ifvg5ExcExit, g_ifvg5VetoMetal);
+                   g_ifvg5VetoPortDir, g_ifvg5QBreakSeen, g_ifvg5ExcExit, g_ifvg5VetoMetal,
+                   g_ifvg5VetoQBreak, g_ifvg5FeedBad);   // SR-054: read the two CS0414 counters (increment sites above / RegimeBoxSync)
                 string vsub = " subtypes[";
                 for (int k = 0; k < 6; k++)
                     vsub += MqlString.StringFormat("%s %dx/%.2fR ", IFVG_SubName(k), g_ifvg5FillBySub[k], g_ifvg5RBySub[k]);
@@ -12446,7 +12526,9 @@ namespace EliteLiquidityScalper
             private PosStateRec[] g_posState;
             private int g_posStateRecs = 0;
             private int g_posStateRestored = 0;
-            private int g_posStateHistSL = 0;   // always 0 on cTrader (rung 2 unavailable, SR-041)
+            // SR-054: g_posStateHistSL REMOVED (CS0414) - structurally always 0 on
+            // cTrader (MT5-history rung 2 unavailable, SR-041); write-only constant
+            // with no reader. Re-add if a cTrader history rung ever lands.
             private bool g_posStateLoaded = false;
             private bool g_posStateDirty = false;
             private DateTime g_posStateLastSave;
@@ -12578,7 +12660,7 @@ namespace EliteLiquidityScalper
                 // ring / dedup / state-file / legacy-book / stat / fleet / guard resets.
                 g_pendingFillCount = 0; g_pfSeqNext = 0;
                 g_seenIdx = 0; g_seenCount = 0;
-                g_posStateRecs = 0; g_posStateRestored = 0; g_posStateHistSL = 0;
+                g_posStateRecs = 0; g_posStateRestored = 0;
                 g_posStateLoaded = false; g_posStateDirty = false;
                 g_ddCloseDone = false; g_recovered = false;
                 g_openLots = 0.0; g_openRisk = 0.0; g_riskInPlayPct = 0.0; g_symbolsWithPos = 0;
@@ -16051,7 +16133,11 @@ namespace EliteLiquidityScalper
             private SMC15_Gate SMC15_lastGate = new SMC15_Gate();
             private string SMC15_lastGateSym = "";
             private DateTime SMC15_lastGateTime;
-            private int SMC15_blocks = 0;
+            // SR-054: SMC15_blocks (pre-v3.16 hard-veto counter) REMOVED - it was
+            // never assigned anywhere (CS0414) and the v3.16 gate never vetoes
+            // (allowed is always true; former blocks are bounded score penalties,
+            // see SMC15_GateEntry). No increment site exists without fabricating
+            // semantics. Re-add with the D8 panel port if MQL5 parity requires it.
             private int g_smc15Off = 0;
             private DateTime g_smc15OffT;
 
@@ -17636,8 +17722,11 @@ namespace EliteLiquidityScalper
                 double needR = InpTargetMinRoomR * InpMinRR;
                 if (roomR >= needR) return true;
                 // continuation evidence: aligned trending regime OR real displacement.
-                bool evTrend = (InpRegimeEnable && S.regime == ENUM_REGIME.REGIME_TRENDING &&
-                                S.structState == (c.dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BULL : (int)ENUM_STRUCT_DIR.STRUCT_BEAR));
+                // SR-054 (CS0019): S.regime is int-stored ENUM_REGIME and
+                // S.structState is ENUM_STRUCT_DIR-typed - cast both to int here
+                // (house idiom, cf. ScoreEngine:206 / QualityEngine:414).
+                bool evTrend = (InpRegimeEnable && S.regime == (int)ENUM_REGIME.REGIME_TRENDING &&
+                                (int)S.structState == (c.dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BULL : (int)ENUM_STRUCT_DIR.STRUCT_BEAR));
                 bool evDisp = (c.factors.displacement >= 10.0);
                 if (evTrend || evDisp) return true;
                 why = MqlString.StringFormat("opposing pool %s(q=%s) %s at %sR < %sR needed",
@@ -18956,8 +19045,17 @@ namespace EliteLiquidityScalper
             // v4.30 meta weights (D8 owns loader; loaded=false = fail-open)
             private MetaWeights g_meta = new MetaWeights(); // MQL5:4560 meta model (default = unloaded)
             // cTrader check-1 gate: live connection + fresh account snapshot.
-            private bool _connected = false;                // set by RefreshAccountSnapshot (D5b owns the writer)
+            // v5.02 [CG]: the v5.01 port declared these "set by RefreshAccountSnapshot"
+            // but never wrote them, so preflight check-1 failed conn=0 forever and
+            // every valid setup died as REJ_BROKER (permanent). Account truth is the
+            // single writer now (a usable snapshot = the trading session is live);
+            // a REAL ErrorCode.Disconnected send retcode can close it again (below).
+            private bool _connected = false;                // written by RefreshAccountSnapshot (single writer)
             private bool _accountReady = false;             // balance/equity snapshot valid
+            // v5.02 [CG] Connection Governor state: adaptive fail-closed hold ladder.
+            private int _connFaults = 0;                    // consecutive Disconnected retcodes
+            private DateTime _connHoldUntil = MqlTime.FromUnix(0);  // gate closed until (Unix0 = open)
+            private DateTime _connLastOk = MqlTime.FromUnix(0);      // last confirmed fill time
 
             // D5a: re-init-safe state reset (mirrors AC_ModuleInit/VP_ModuleInit).
             partial void ModuleInitD5()
@@ -18998,6 +19096,7 @@ namespace EliteLiquidityScalper
                 for (int i = 0; i < g_cegState.Length; i++) g_cegState[i] = ElsConstants.CEG_LIVE;
                 g_meta = new MetaWeights();
                 _connected = false; _accountReady = false;
+                _connFaults = 0; _connHoldUntil = MqlTime.FromUnix(0); _connLastOk = MqlTime.FromUnix(0);
             }
 
             // === consumed-only extern surface (TRUE ports, MQL5 bodies) ===
@@ -19261,7 +19360,8 @@ namespace EliteLiquidityScalper
 
                 // regime gate: stretching the pool target only pays on trend/expansion
                 // tape - in chop the MFE evidence itself shrinks and winners die early
-                if (mult > 1.0 && S.regime != ENUM_REGIME.REGIME_TRENDING && S.regime != ENUM_REGIME.REGIME_EXPANSION)
+                // SR-054 (CS0019): S.regime is int-stored ENUM_REGIME - (int) casts.
+                if (mult > 1.0 && S.regime != (int)ENUM_REGIME.REGIME_TRENDING && S.regime != (int)ENUM_REGIME.REGIME_EXPANSION)
                     mult = 1.0;
                 mult = MqlMath.Clamp(mult, InpRRC_TPMin, InpRRC_TPMax);
 
@@ -19325,9 +19425,14 @@ namespace EliteLiquidityScalper
                 // --- check 1: broker / terminal permissions (per symbol) ------
                 // cTrader: no per-symbol trade-mode / terminal flags; the live
                 // connection + account snapshot is the equivalent gate.
-                bool broker_ok = _connected && _accountReady;
+                // v5.02 [CG]: account truth opens it (RefreshAccountSnapshot is the
+                // writer); the adaptive Disconnected hold ladder can close it.
+                bool connHold = (_connHoldUntil > TimeCurrent());
+                bool broker_ok = _connected && _accountReady && !connHold;
                 PfRec(ref report, ENUM_REJECT.REJ_BROKER, broker_ok ? 1 : -1,
-                      "mode=FULL conn=" + (_connected ? "1" : "0"));
+                      "mode=FULL conn=" + (_connected ? "1" : "0") +
+                      (connHold ? " hold=" + MqlString.IntegerToString((int)(_connHoldUntil - TimeCurrent()).TotalSeconds) + "s fault#" + MqlString.IntegerToString(_connFaults) : "") +
+                      " acct=" + (_accountReady ? "1" : "0"));
                 if (!broker_ok && first_fail == ENUM_REJECT.REJ_NONE) first_fail = ENUM_REJECT.REJ_BROKER;
 
                 // --- check 2: session ------------------------------------------
@@ -20531,18 +20636,21 @@ namespace EliteLiquidityScalper
                     for (int i = 0; i < ElsConstants.MAX_SYMBOLS; i++) g_vpEng[i] = null;
                     return;
                 }
-                int live = 0; long folds = 0, prevw = 0;
+                int live = 0; long folds = 0;
                 for (int i = 0; i < ElsConstants.MAX_SYMBOLS; i++)
                 {
                     if (g_vpEng[i] == null) continue;
                     if (g_vpEng[i].lastFoldedBar > Unix0) live++;
                     folds += g_vpEng[i].folds;
-                    prevw += g_vpEng[i].previews;
                     g_vpEng[i] = null;
                 }
+                // SR-054: previews now come from g_vpPreviewTotal (delta-gated at the
+                // sole FoldFormingPreview call site in VP_OnSubBarPreview; reset
+                // together with the engines in VP_ModuleInit) - identical value to
+                // the old per-engine sum by construction.
                 _log.Print(string.Format("ELS3 v4.97 VOLUME PROFILE report: engines={0} folds={1} previews={2} " +
                             "| archetype: detect={3} armed={4} fired={5} | viz cycles={6} | levels=P90 VA70 HVN/LVN",
-                            live, (int)folds, (int)prevw,
+                            live, (int)folds, g_vpPreviewTotal,
                             g_vpArchDetect, g_vpArchArmed, g_vpArchFired, g_vpDrawCycles));
             }
 
@@ -20618,7 +20726,14 @@ namespace EliteLiquidityScalper
                 if (nm1 > 0)
                     ft = g_ctx[si].m1[0].Time;
                 if (ft <= Unix0) return;
+                // SR-054 (CS0414): count via the engine's own delta - FoldFormingPreview
+                // early-returns (vol<=0 / no committed session yet) WITHOUT previews++,
+                // so a blind g_vpPreviewTotal++ could diverge from the per-engine sum
+                // by exactly those no-op calls. Delta-gating keeps the VP_Deinit
+                // report value identical to the old sum by construction.
+                long prevBefore = g_vpEng[si].previews;
                 g_vpEng[si].FoldFormingPreview(ft, lo, hi, vol, InpVPSubClockFoldV97);
+                if (g_vpEng[si].previews != prevBefore) g_vpPreviewTotal++;
                 if (g_chartCtxIdx == si)
                     g_drawDirty |= ElsConstants.DRAW_VP;              // live preview moves the profile
             }
@@ -21387,6 +21502,35 @@ namespace EliteLiquidityScalper
             private DateTime TimeTradeServer() { return Server.Time; }
 
             // ================= DIAGLOG (minimal; full ring/file in D10) =================
+            // ================= v5.02 [CG] CONNECTION GOVERNOR =================
+            // Adaptive fail-closed hold ladder for REAL disconnections. Escalation:
+            // 15s -> 30s -> 60s -> 120s -> 300s on consecutive Disconnected retcodes;
+            // a confirmed fill (ConnHealed) fully resets the ladder; an expired hold
+            // self-clears on the next account refresh (no flapping: the platform
+            // suspends a disconnected cBot anyway - this only polices send retcodes).
+            private void ConnFault()
+            {
+                _connFaults++;
+                int[] ladder = { 15, 30, 60, 120, 300 };         // seconds, fail-closed
+                int idx = (_connFaults <= ladder.Length) ? (_connFaults - 1) : (ladder.Length - 1);
+                _connHoldUntil = TimeCurrent().AddSeconds(ladder[idx]);
+                string since = (_connLastOk > MqlTime.FromUnix(0))
+                    ? " lastFill=" + MqlString.IntegerToString((long)(TimeCurrent() - _connLastOk).TotalSeconds) + "s ago"
+                    : " (no confirmed fill this run)";
+                DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat(
+                    "v5.02 CONNECTION GOVERNOR: Disconnected retcode #%d - gate CLOSED %d s (ladder 15/30/60/120/300, healed by a confirmed fill)%s",
+                    _connFaults, ladder[idx], since));
+            }
+
+            private void ConnHealed()
+            {
+                if (_connFaults == 0 && _connHoldUntil <= MqlTime.FromUnix(0)) return;   // nothing to heal
+                _connFaults = 0;
+                _connHoldUntil = MqlTime.FromUnix(0);
+                _connLastOk = TimeCurrent();
+                DiagLog(ElsConstants.DIAG_SYS, "-", "v5.02 CONNECTION GOVERNOR: confirmed fill - gate OPEN (ladder reset)");
+            }
+
             private void DiagLog(int sev, string sym, string msg)
             {
                 if (!InpDiagEnabled && sev != ElsConstants.DIAG_ERR) return;

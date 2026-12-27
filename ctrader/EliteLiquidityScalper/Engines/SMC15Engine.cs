@@ -77,7 +77,11 @@ namespace EliteLiquidityScalper
         private SMC15_Gate SMC15_lastGate = new SMC15_Gate();
         private string SMC15_lastGateSym = "";
         private DateTime SMC15_lastGateTime;
-        private int SMC15_blocks = 0;
+        // SR-054: SMC15_blocks (pre-v3.16 hard-veto counter) REMOVED - it was
+        // never assigned anywhere (CS0414) and the v3.16 gate never vetoes
+        // (allowed is always true; former blocks are bounded score penalties,
+        // see SMC15_GateEntry). No increment site exists without fabricating
+        // semantics. Re-add with the D8 panel port if MQL5 parity requires it.
         private int g_smc15Off = 0;
         private DateTime g_smc15OffT;
 

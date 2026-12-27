@@ -133,6 +133,18 @@ namespace EliteLiquidityScalper
             catch { /* teardown is best-effort */ }
             g_telemH = MqlDefs.INVALID_HANDLE;
             VP_Deinit();       // D4d: VP teardown + end-of-run report
+            // SR-054 (CS0414): breakout/AWARE + SMC15-gate counters. Writers for
+            // the brk*/awRiskBlow counters live in the unported D7 Manage ladder
+            // (stall scratch, risk-blow close accounting) and D8 diagnostics, so
+            // values are true-to-field (0 until those ports land) - read here as
+            // teardown telemetry instead of remaining write-only fields.
+            _log.Print(MqlString.StringFormat("ELS3 BREAKOUT counters (D7/D8 writers pending): hourBlock=%d hourLearn=%d stall=%d breakSusp=%d awRiskBlow=%d awRiskBlowMax=%s",
+                g_brkHourBlockN, g_brkHourLearnN, g_brkStallN, g_brkBreakSusp, g_awRiskBlow,
+                MqlString.DoubleToString(g_awRiskBlowMax, 2)));
+            _log.Print(MqlString.StringFormat("ELS3 SMC15 lastGate (D8 panel pending): sym=%s allowed=%d gateUnix=%s",
+                SMC15_lastGateSym,
+                (SMC15_lastGate != null && SMC15_lastGate.allowed) ? 1 : 0,
+                MqlString.IntegerToString(MqlTime.ToUnix(SMC15_lastGateTime))));
         }
 
         // MQL5:8643. Opportunity-funnel stage counter (typed, bounded).

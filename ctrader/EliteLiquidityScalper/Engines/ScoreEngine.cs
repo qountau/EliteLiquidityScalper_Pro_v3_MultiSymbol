@@ -654,8 +654,11 @@ namespace EliteLiquidityScalper
             double needR = InpTargetMinRoomR * InpMinRR;
             if (roomR >= needR) return true;
             // continuation evidence: aligned trending regime OR real displacement.
-            bool evTrend = (InpRegimeEnable && S.regime == ENUM_REGIME.REGIME_TRENDING &&
-                            S.structState == (c.dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BULL : (int)ENUM_STRUCT_DIR.STRUCT_BEAR));
+            // SR-054 (CS0019): S.regime is int-stored ENUM_REGIME and
+            // S.structState is ENUM_STRUCT_DIR-typed - cast both to int here
+            // (house idiom, cf. ScoreEngine:206 / QualityEngine:414).
+            bool evTrend = (InpRegimeEnable && S.regime == (int)ENUM_REGIME.REGIME_TRENDING &&
+                            (int)S.structState == (c.dir > 0 ? (int)ENUM_STRUCT_DIR.STRUCT_BULL : (int)ENUM_STRUCT_DIR.STRUCT_BEAR));
             bool evDisp = (c.factors.displacement >= 10.0);
             if (evTrend || evDisp) return true;
             why = MqlString.StringFormat("opposing pool %s(q=%s) %s at %sR < %sR needed",

@@ -327,16 +327,30 @@ namespace EliteLiquidityScalper
             if (a is long) return (long)a;
             if (a is int) return (int)a;
             if (a is uint) return (uint)a;
-            if (a is ulong) return (long)(ulong)a;
+            if (a is ulong) return unchecked((long)(ulong)a);
             if (a is short) return (short)a;
             if (a is byte) return (byte)a;
-            if (a is double) return (long)(double)a;
+            // SR-055: saturating double->long. A bare (long) cast throws
+            // OverflowException under cTrader's checked compilation for
+            // NaN/+/-Inf/huge operands reaching a %d/%u format; MQL5-style
+            // saturation (NaN->0) keeps the formatter total. Identical
+            // result for every in-range finite input.
+            if (a is double) return SaturateToLong((double)a);
             if (a is bool) return ((bool)a) ? 1 : 0;
             if (a is DateTime) return MqlTime.ToUnix((DateTime)a);
             if (a is Enum) return Convert.ToInt64(a, Inv);
             long v;
             if (long.TryParse(Convert.ToString(a, Inv), NumberStyles.Any, Inv, out v)) return v;
             return 0;
+        }
+
+        // SR-055: MQL5-saturating double->long for the %d/%u formatter path.
+        private static long SaturateToLong(double v)
+        {
+            if (double.IsNaN(v)) return 0L;
+            if (v >= 9223372036854775807.0) return long.MaxValue;
+            if (v <= -9223372036854775808.0) return long.MinValue;
+            return (long)v;
         }
 
         private static double ToDouble(object a)

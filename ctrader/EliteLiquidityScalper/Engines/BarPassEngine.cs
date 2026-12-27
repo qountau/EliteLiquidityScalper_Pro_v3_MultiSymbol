@@ -50,10 +50,21 @@ namespace EliteLiquidityScalper
             if (S.selfIdx == g_chartCtxIdx)               // v4.48 [VIZ]: IFVG walk, cheap signature
             {
                 ulong isig = (ulong)S.ifvgCount;
-                for (int q = 0; q < S.ifvgCount; q++)
-                    isig = isig * 33 + (ulong)S.ifvgs[q].id * 7
-                         + (ulong)(S.ifvgs[q].state + 1) * 3
-                         + (ulong)(int)(S.ifvgs[q].retestPen * 100.0);
+                // SR-055 (OnTick OverflowException, user runtime 2026-12-23):
+                // cTrader compiles cBots with CHECKED arithmetic - this
+                // signature multiply overflows ulong once ifvgCount reaches
+                // ~13 (33^12 > 2^64/33), aborting every pass mid-backfill
+                // (detection lines printed, then crash; warmup never
+                // completed, so no candidate ever fired). MQL5 ulong wraps
+                // silently; unchecked {} restores the exact MQL5 wrap
+                // semantics - the value is only a change signature.
+                unchecked
+                {
+                    for (int q = 0; q < S.ifvgCount; q++)
+                        isig = isig * 33 + (ulong)S.ifvgs[q].id * 7
+                             + (ulong)(S.ifvgs[q].state + 1) * 3
+                             + (ulong)(int)(S.ifvgs[q].retestPen * 100.0);
+                }
                 if (isig != g_ifvgVizSig)
                 {
                     g_ifvgVizSig = isig;

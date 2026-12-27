@@ -1617,7 +1617,7 @@ namespace EliteLiquidityScalper
             // QUALITY BREAK: the retest that admitted us was not defended.
             if (InpIFVGQBreakExit && InpIFVGQRouter && S.ifvgs[ri].qComposite > 0.0 &&
                 S.ifvgs[ri].qComposite < InpIFVGQBreak && favR < affirmR * 0.80)
-            { g_ifvg5ExcExit++; return -1; }
+            { g_ifvg5ExcExit++; g_ifvg5VetoQBreak++; return -1; }   // SR-054: CS0414 counter now incremented at its evident site (sibling veto pattern)
 
             // TIME DOUBT: dead capital after N bars.
             if (InpIFVGDeadBars > 0 && S.ifvgs[ri].barsLive >= InpIFVGDeadBars &&
@@ -1695,10 +1695,11 @@ namespace EliteLiquidityScalper
             if (!InpEnableIFVG) return;
             string tail = InpIFVGShadowOnly ? MqlString.StringFormat(" shadowQualified=%d", g_ifvgShArm) : "";
             string vtrap = MqlString.StringFormat(
-               " v5[needle=%d absorb=%d drift=%d exhaust=%d late=%d secondary=%d spread=%d feed=%d dirCap=%d qbreakSeen=%d excExits=%d metalOff=%d]",
+               " v5[needle=%d absorb=%d drift=%d exhaust=%d late=%d secondary=%d spread=%d feed=%d dirCap=%d qbreakSeen=%d excExits=%d metalOff=%d qBreakVeto=%d feedBad=%d]",
                g_ifvg5VetoNeedle, g_ifvg5VetoAbsorb, g_ifvg5VetoDrift, g_ifvg5VetoExhaust,
                g_ifvg5VetoLate, g_ifvg5VetoSecondary, g_ifvg5VetoSpread, g_ifvg5VetoFeed,
-               g_ifvg5VetoPortDir, g_ifvg5QBreakSeen, g_ifvg5ExcExit, g_ifvg5VetoMetal);
+               g_ifvg5VetoPortDir, g_ifvg5QBreakSeen, g_ifvg5ExcExit, g_ifvg5VetoMetal,
+               g_ifvg5VetoQBreak, g_ifvg5FeedBad);   // SR-054: read the two CS0414 counters (increment sites above / RegimeBoxSync)
             string vsub = " subtypes[";
             for (int k = 0; k < 6; k++)
                 vsub += MqlString.StringFormat("%s %dx/%.2fR ", IFVG_SubName(k), g_ifvg5FillBySub[k], g_ifvg5RBySub[k]);
