@@ -9,3 +9,5 @@ google_drive/
 migration/
 tools/__pycache__/
 mql5_reference/
+# Machine-local skill symlinks (created by `npx skills add`)
+.claude/
