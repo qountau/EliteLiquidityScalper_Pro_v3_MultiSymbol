@@ -653,6 +653,91 @@ session resumed on a fresh clone; mql5_reference/*.mq5 was never committed
 re-supplied; compilation work is unaffected. Status: FIXED + VERIFIED
 (static 0 / dup 0 / math holds / parse 0 ERROR x39 / rules negative-controlled)
 
+### SR-054 - user-build CS0019 sweep #2 (4 errors) + CS0414 disposition (13 warnings)
+The 2026-12-23 user build (single-copy file, line numbers match the Drive
+COMPILEFIX_CURRENT amalgam byte-for-byte, MD5 7115ff76...) reported 4x CS0019
+at amalgam :17639/:17640/:19264 - sites SR-053's R6 missed (same scar as
+SR-053: R6 watched only .htfBias/.structState and blanket-excluded ENUM_ lines):
+- S.regime is INT-stored ENUM_REGIME (Structs:841; assignments (int)-cast at
+  MarketData:652/RegimeMtf:124-127; switch cast at Score:139). Bare
+  `S.regime ==/!= ENUM_REGIME.*` (Score:657, TradingCore:385) -> (int) casts,
+  the house idiom (Quality:414, Score:441).
+- S.structState is ENUM_STRUCT_DIR-typed; `(cond ? (int)STRUCT_BULL : (int)STRUCT_BEAR)`
+  RHS is int -> cast LHS `(int)S.structState` (cf. twin at Score:206).
+Tree-wide sweep (field-type map from Structs.Generated + all 335 ==/!= ENUM
+sites + reversed compares (0) + switch labels): the 3 sites above are the ONLY
+int/enum mismatches; every other `(int)ENUM_*` compare targets a genuinely
+int-typed field (SweepTrack.state/cls, RegimeBox.htfBias, ...). No blind casts;
+no behavior change (casts are value-preserving: REGIME_TRENDING=0,
+REGIME_EXPANSION=2, STRUCT_BULL=1, STRUCT_BEAR=-1 - Enums.Generated:167/411).
+static_check R6b/R6c added + negative-controlled (mutated copy flags all sites
+incl. the Score:206 twin; fixed tree = 0).
+CS0414 x13: 3 wired with evident in-tree increment+read (g_ifvg5VetoQBreak at
+the IFVG quality-break exit + DeinitReport; g_ifvg5FeedBad read in DeinitReport;
+g_vpPreviewTotal delta-gated increment in VP_OnSubBarPreview + VP_Deinit report,
+value-identical to the old engine sum by construction - FoldFormingPreview's
+early returns do not count). 2 removed as genuinely dead: SMC15_blocks (never
+assigned; v3.16 gate never vetoes), g_posStateHistSL (structurally always 0 on
+cTrader, SR-041). 8 kept as D7/D8 parity state, read as teardown telemetry
+(ModuleDeinitD4: brkHourBlockN/brkHourLearnN/brkStallN/brkBreakSusp/
+awRiskBlow/awRiskBlowMax + SMC15_lastGate*; ModuleDeinitD6: g_v500PlebDegr/
+g_v500PlebLogT) - writers are the unported D7 Manage ladder / D8 governor+panel,
+so values are true-to-field (0) until those ports land; NOT a claimed feature.
+Full disposition + integrity: docs/COMPILE_FIX_2026-12-23.md. Status: FIXED
+(static 0 / dup 0 / math holds / tree-sitter parse 0 ERROR x39 / R6b-R6c
+negative-controlled); cTrader compilation still NOT VERIFIED (no Spotware
+tooling in sandbox - real build evidence is the user's next cTrader compile).
+
+### SR-055 - user RUNTIME crashes: OnStart NRE + per-tick OverflowException (no signal ever fired)
+Two independent root causes, both proven against the user's 2026-12-23 Pepperstone
+XAUUSD run of the SR-054 file (compiled clean, then crashed):
+1. OnStart NullReferenceException immediately after the V88 banner, before
+   `ELS3 INIT COMPLETE`: ModuleInitD6 called `V66ParseInit_IdxNews()` BEFORE
+   allocating `g_idxHalfV66`/`g_nwStartV66`/`g_nwEndV66`. The default specs
+   (InpIdxHalfV66="US30", InpNewsWinV66="15:28-16:05") make the parse WRITE those
+   arrays -> NRE on null. Because the exception aborted OnStart, `Timer.Start(1)`
+   never armed: OnTimer never ran all session; every log line came from
+   OnTick -> ChartSymbolFastPass -> SymPass. Fix: the parse call moved to after
+   the D6 allocation block (ExecEngine.cs). Same-class audit of the other init
+   drops: D2 allocs-then-build (runtime-proven: universe printed), D3 scalars
+   only, D4 allocs before AC/IFVG/VP/V68/SMC15/telemetry calls (runtime-proven),
+   D5 TradingCore allocs then ledger (runtime-proven: LEDGER INIT printed).
+2. OnTick OverflowException on essentially every pass, AFTER the detection
+   lines: BarPassEngine.ProcessClosedBar's IFVG viz signature
+   `isig = isig * 33 + ...` overflows ulong once ifvgCount reaches ~13
+   (33^12 > (2^64-1)/33). cTrader compiles cBots with CHECKED arithmetic, so the
+   multiply throws - mid-BackfillHistory replay, every pass. Consequences match
+   the log exactly: warmupDone never set -> DetectAllCandidates (warmup-gated)
+   never ran -> zero candidates/trades; the replay re-emits identical BOS lines
+   each minute. Fix: `unchecked {}` around the accumulation (exact MQL5 ulong
+   wrap semantics; the value is only a change-detection signature).
+Same-defect-class sweep (all double->int/long casts + integer accumulators,
+tree-wide): FIXED MqlString.ToLong with a saturating double->long (bare
+`(long)(double)` on the %d/%u path threw under checked for NaN/+/-Inf; now
+NaN->0, clamp to long range - identical for all finite in-range inputs) and
+NaN guards at the two score->band Clamp casts (CtxStatsEngine qBand,
+ExecEngine ctx_q_band; Clamp propagates NaN because both comparisons are
+false, and the checked (int) cast then throws; band 0 = fail-safe cold cell,
+zero change for finite scores). Verified SAFE, left untouched: IndicatorEngine
+percentiles (cnt>=LOOKBACK/2 guards before any division), SpreadEngine pct
+(ring-count gate, value 0..100 by construction), VP FoldRange indices (Setup
+guarantees rowH>0 via tickSize fallback + mult>=1, and VP_OnPassImpl always
+Setup-creates the engine before folding), FinalizeStops floor-log casts
+(pt>0 guard at fn top; finite ratios), LedgerEngine day-R cast (rBase>0 guard;
+real-money bounds), IFVG expBars cast (IFVG_Clamp-bounded), V501 p90 index fns
+(n>=min-N guards), Clamp on +/-Inf (returns the bound - only NaN slips),
+ACDetectEngine hash (already unchecked - the house precedent). static_check
+R7 added: flags sig/hash/checksum/fnv self-multiply accumulation outside an
+unchecked{} - negative-controlled (stripping the BarPassEngine wrap flags the
+exact line; fixed tree = 0).
+Telemetry `FileOpen failed ... being used by another process` (WARN, non-fatal):
+a crashed-OnStart instance never reaches ModuleDeinitD4's handle close, so the
+lock persists for the cTrader session; it clears once OnStart completes.
+Full disposition + integrity: docs/RUNTIME_FIX_2026-12-23.md. Status: FIXED
+(static 0 / dup 0 / math holds / tree-sitter parse 0 ERROR x39 / R7
+negative-controlled; amalgam diff vs SR-054 file = 7 hunks at the 4 fix sites
+only); cTrader runtime re-test NOT VERIFIED (user rebuild + restart required -
+expect `ELS3 INIT COMPLETE`, timer passes, then candidate/preflight logs).
 ### SR-056 - v5.03 adoption: user build (Drive 12Ky7..., main:8311780) ported into tree
 The user supplied EliteLiquidityScalperProV3_v5.03.cs (1,437,249 B, CRLF, no
 trailing newline) via main-branch upload; Drive connector returns file bytes

@@ -11,7 +11,10 @@ Checks, on the SINGLE-FILE build (default: ctrader/EliteLiquidityScalperProV3.cB
   4. Compile-error-class regressions (SR-053): partial decl/impl pairing
      (CS0759), bare File/Directory/Path (CS0104), ErrorCode nullable assign
      (CS0266), FindCtxBySymbol misuse (CS0029), short-circuited out-assign
-     (CS0165), enum/int mixing on verified-enum paths (CS0019/CS1503).
+     (CS0165), enum/int mixing on verified-enum paths (CS0019/CS1503),
+     int-stored .regime vs ENUM_REGIME and ENUM_STRUCT_DIR field vs (int) RHS
+     (SR-054 R6b/R6c), integer hash accumulation outside unchecked{}
+     (SR-055 R7 - checked-overflow regression guard).
 
 Usage: python3 tools/static_check.py [path/to/unified.cs]
 Exit 0 = clean. Calibrated on D2.3 (user-compile-verified): must report zero.
@@ -580,6 +583,38 @@ def main():
         if 'SweepClassToString(' in l and 'string SweepClassToString(ENUM_SWEEP_CLASS' not in l:
             if '(ENUM_SWEEP_CLASS)' not in l and 'ENUM_SWEEP_CLASS.' not in l:
                 errors.append(f"{PATH}:{i + 1}: CS1503: SweepClassToString needs (ENUM_SWEEP_CLASS) cast")
+    # R6b (SR-054, CS0019 user-build 2026-12-23): S.regime / S.regimeCand are
+    # INT-stored ENUM_REGIME (Structs:841) - comparing them to a bare
+    # ENUM_REGIME.* member is CS0019 (ScoreEngine:657, TradingCoreEngine:385;
+    # the old R6 missed both because it only watched .htfBias/.structState and
+    # blanket-excluded lines containing ENUM_). House idiom: (int)ENUM_REGIME.*.
+    for i, l in enumerate(clines):
+        if re.search(r'\.regime(Cand)?\s*(==|!=)\s*\(?\s*ENUM_REGIME\.', l) \
+                or re.search(r'ENUM_REGIME\.\w+\s*(==|!=)\s*[\w\.\[\]()]+\.regime(Cand)?\b', l):
+            if '(int)ENUM_REGIME' not in l and '(ENUM_REGIME)' not in l:
+                errors.append(f"{PATH}:{i + 1}: CS0019: int-stored .regime vs bare ENUM_REGIME - add (int) cast")
+    # R6c (SR-054, CS0019): S.structState is ENUM_STRUCT_DIR-typed - an RHS
+    # ternary/member cast to (int) makes the comparison enum-vs-int (the
+    # ScoreEngine:658 half of the same user-build error). (int)S.structState
+    # on the LHS is the correct int-vs-int form and is allowed.
+    for i, l in enumerate(clines):
+        if re.search(r'\.structState\s*(==|!=)', l) and '(int)ENUM_STRUCT_DIR' in l \
+                and '(int)S.structState' not in l and '(int)s.structState' not in l:
+            errors.append(f"{PATH}:{i + 1}: CS0019: ENUM_STRUCT_DIR field vs (int) RHS - cast LHS to (int) or drop RHS casts")
+    # R7 (SR-055, OnTick OverflowException user runtime 2026-12-23): integer
+    # hash/signature accumulators (x = x * k) overflow under cTrader's
+    # CHECKED compilation (the IFVG viz signature, BarPassEngine, threw once
+    # ifvgCount reached ~13). MQL5 ulong/int wraps silently, so faithful
+    # ports must wrap the accumulation in unchecked {}. Flag any
+    # sig/hash/checksum/fnv self-multiply not covered by an unchecked{}
+    # opened within the previous 6 lines (covers the house idiom
+    # `unchecked { for (...) isig = isig * 33 + ... }`).
+    hash_pat = re.compile(r'\b(\w*(?:sig|hash|checksum|fnv)\w*)\s*=\s*\1\s*\*\s*\d+', re.I)
+    for i, l in enumerate(clines):
+        if hash_pat.search(l):
+            window = clines[max(0, i - 6):i + 1]
+            if not any('unchecked' in w for w in window):
+                errors.append(f"{PATH}:{i + 1}: SR-055: integer hash accumulation outside unchecked {{}} - checked OverflowException risk (wrap in unchecked for MQL5 wrap semantics)")
 
     seen = set()
     uniq = []
