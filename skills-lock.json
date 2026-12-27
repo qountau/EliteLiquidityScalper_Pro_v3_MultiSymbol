@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "ctrader-cli": {
+      "commit": "51fc3e937fa64884c0d193180ebe6e7a0c2661f8",
+      "computedHash": "10a43c1beddc8e7eff7bd7bc0bca9c7e2692ffca4ee0c8ab42360e83f24c62b2",
+      "skillPath": "skills/ctrader-cli/SKILL.md",
+      "source": "spotware/ctrader-skills",
+      "sourceType": "github"
+    },
+    "ctrader-mcp-servers": {
+      "commit": "51fc3e937fa64884c0d193180ebe6e7a0c2661f8",
+      "computedHash": "67e75e2e042e7962c90dcd518e7b3e75d5466d66ed84584949e5454df8aa0444",
+      "skillPath": "skills/ctrader-mcp-servers/SKILL.md",
+      "source": "spotware/ctrader-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

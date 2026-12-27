@@ -4196,7 +4196,7 @@ namespace EliteLiquidityScalper
                 _log = new MqlLog(this);
 
                 // MQL5:15052 OnInit — version guard banner first (v4.61 deployment guard).
-                _log.Print("ELS3 v5.01-cT: EliteLiquidityScalper Pro v3 MultiSymbol (cTrader port) starting.");
+                _log.Print("ELS3 v5.03-cT: EliteLiquidityScalper Pro v3 MultiSymbol (cTrader port) starting.");
                 _log.Print(MqlString.StringFormat("ELS3 VERSION GUARD: executing cBot '%s' on %s %s | cTrader build parity target: MT5 v501",
                     "EliteLiquidityScalperProV3", Symbol.Name, Chart.TimeFrame.ToString()));
 
@@ -4219,6 +4219,16 @@ namespace EliteLiquidityScalper
                 }
 
                 RefreshAccountSnapshot();
+
+                // v5.03 [CG] GATE SELF-TEST: proves within the first seconds of the log
+                // that this build carries the Connection-Governor fix. v5.01 shipped a
+                // dead _connected writer: conn=0 forever -> REJ_BROKER on every valid
+                // setup -> 0 orders sent. If this line prints CLOSED on a live session,
+                // the fixed build is NOT the one running - redeploy.
+                _log.Print(MqlString.StringFormat(
+                    "ELS3 v5.03 GATE SELF-TEST: broker gate conn=%s acct=%s -> %s (expect OPEN on a live session)",
+                    _connected ? "1" : "0", _accountReady ? "1" : "0",
+                    (_connected && _accountReady) ? "OPEN" : "CLOSED"));
 
                 // MODULE INIT SEQUENCE (each module's Init is implemented in its own file):
                 //   01 ProfileAudit  02 Universe/aliases  03 SymbolContexts+data  04 Files/state
@@ -4292,11 +4302,18 @@ namespace EliteLiquidityScalper
             }
 
             // ---- account snapshot ----
+            // v5.02 [CG]: single writer for the check-1 gate flags. cTrader runs a
+            // cBot only on a live session and suspends it on connection loss (no
+            // MQL5 TERMINAL_CONNECTED twin exists - SR-045 parity note), so a usable
+            // account snapshot IS the "terminal connected" truth. A positive
+            // balance/equity/freeMargin means the snapshot is real, not a cold boot.
             private void RefreshAccountSnapshot()
             {
                 _equity = Account.Equity;
                 _balance = Account.Balance;
                 _freeMargin = Account.FreeMargin;
+                _connected = true;                                   // account truth: session is live
+                _accountReady = (_balance > 0.0 || _equity > 0.0 || _freeMargin > 0.0);
             }
 
             // ---- module attachment points (implemented per-module in later drops) ----
@@ -9159,6 +9176,7 @@ namespace EliteLiquidityScalper
                     _lastSendRetcode = TRADE_RETCODE_DONE;
                     _lastSendError = "";
                     _lastOrderTicket = (res.Position != null) ? (ulong)res.Position.Id : (ulong)0;
+                    ConnHealed();                                  // v5.02 [CG]: confirmed fill = gate re-open
                     return true;
                 }
                 // Error map (ErrorCode ref: TechnicalError/BadVolume/NoMoney/
@@ -9170,7 +9188,10 @@ namespace EliteLiquidityScalper
                     case ErrorCode.NoMoney: _lastSendRetcode = TRADE_RETCODE_NO_MONEY; _lastSendError = " cT:NoMoney"; break;
                     case ErrorCode.MarketClosed: _lastSendRetcode = TRADE_RETCODE_MARKET_CLOSED; _lastSendError = " cT:MarketClosed"; break;
                     case ErrorCode.BadVolume: _lastSendRetcode = TRADE_RETCODE_INVALID_VOLUME; _lastSendError = " cT:BadVolume"; break;
-                    case ErrorCode.Disconnected: _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected"; break;
+                    case ErrorCode.Disconnected:
+                        _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected";
+                        ConnFault();                              // v5.02 [CG]: escalate the adaptive hold ladder
+                        break;
                     case ErrorCode.EntityNotFound: _lastSendRetcode = TRADE_RETCODE_INVALID; _lastSendError = " cT:EntityNotFound"; break;
                     default: _lastSendRetcode = TRADE_RETCODE_ERROR; _lastSendError = " cT:TechnicalError"; break;
                 }
@@ -9194,12 +9215,13 @@ namespace EliteLiquidityScalper
                     if (res.Error == ErrorCode.NoMoney) ecLeg = "NoMoney";
                     else if (res.Error == ErrorCode.MarketClosed) ecLeg = "MarketClosed";
                     else if (res.Error == ErrorCode.BadVolume) ecLeg = "BadVolume";
-                    else if (res.Error == ErrorCode.Disconnected) ecLeg = "Disconnected";
+                    else if (res.Error == ErrorCode.Disconnected) { ecLeg = "Disconnected"; ConnFault(); }
                     else if (res.Error == ErrorCode.EntityNotFound) ecLeg = "EntityNotFound";
                     DiagLog(ElsConstants.DIAG_ERR, "-", "V76 burst slice FAILED cT:" + ecLeg +
                           " (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
                     return;
                 }
+                ConnHealed();                                  // v5.02 [CG]: confirmed async fill = gate re-open
                 if (InpVerboseLogs)
                     _log.Print("ELS3 EXEC: V76 burst slice filled (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
             }
@@ -19023,8 +19045,17 @@ namespace EliteLiquidityScalper
             // v4.30 meta weights (D8 owns loader; loaded=false = fail-open)
             private MetaWeights g_meta = new MetaWeights(); // MQL5:4560 meta model (default = unloaded)
             // cTrader check-1 gate: live connection + fresh account snapshot.
-            private bool _connected = false;                // set by RefreshAccountSnapshot (D5b owns the writer)
+            // v5.02 [CG]: the v5.01 port declared these "set by RefreshAccountSnapshot"
+            // but never wrote them, so preflight check-1 failed conn=0 forever and
+            // every valid setup died as REJ_BROKER (permanent). Account truth is the
+            // single writer now (a usable snapshot = the trading session is live);
+            // a REAL ErrorCode.Disconnected send retcode can close it again (below).
+            private bool _connected = false;                // written by RefreshAccountSnapshot (single writer)
             private bool _accountReady = false;             // balance/equity snapshot valid
+            // v5.02 [CG] Connection Governor state: adaptive fail-closed hold ladder.
+            private int _connFaults = 0;                    // consecutive Disconnected retcodes
+            private DateTime _connHoldUntil = MqlTime.FromUnix(0);  // gate closed until (Unix0 = open)
+            private DateTime _connLastOk = MqlTime.FromUnix(0);      // last confirmed fill time
 
             // D5a: re-init-safe state reset (mirrors AC_ModuleInit/VP_ModuleInit).
             partial void ModuleInitD5()
@@ -19065,6 +19096,7 @@ namespace EliteLiquidityScalper
                 for (int i = 0; i < g_cegState.Length; i++) g_cegState[i] = ElsConstants.CEG_LIVE;
                 g_meta = new MetaWeights();
                 _connected = false; _accountReady = false;
+                _connFaults = 0; _connHoldUntil = MqlTime.FromUnix(0); _connLastOk = MqlTime.FromUnix(0);
             }
 
             // === consumed-only extern surface (TRUE ports, MQL5 bodies) ===
@@ -19393,9 +19425,14 @@ namespace EliteLiquidityScalper
                 // --- check 1: broker / terminal permissions (per symbol) ------
                 // cTrader: no per-symbol trade-mode / terminal flags; the live
                 // connection + account snapshot is the equivalent gate.
-                bool broker_ok = _connected && _accountReady;
+                // v5.02 [CG]: account truth opens it (RefreshAccountSnapshot is the
+                // writer); the adaptive Disconnected hold ladder can close it.
+                bool connHold = (_connHoldUntil > TimeCurrent());
+                bool broker_ok = _connected && _accountReady && !connHold;
                 PfRec(ref report, ENUM_REJECT.REJ_BROKER, broker_ok ? 1 : -1,
-                      "mode=FULL conn=" + (_connected ? "1" : "0"));
+                      "mode=FULL conn=" + (_connected ? "1" : "0") +
+                      (connHold ? " hold=" + MqlString.IntegerToString((int)(_connHoldUntil - TimeCurrent()).TotalSeconds) + "s fault#" + MqlString.IntegerToString(_connFaults) : "") +
+                      " acct=" + (_accountReady ? "1" : "0"));
                 if (!broker_ok && first_fail == ENUM_REJECT.REJ_NONE) first_fail = ENUM_REJECT.REJ_BROKER;
 
                 // --- check 2: session ------------------------------------------
@@ -21465,6 +21502,35 @@ namespace EliteLiquidityScalper
             private DateTime TimeTradeServer() { return Server.Time; }
 
             // ================= DIAGLOG (minimal; full ring/file in D10) =================
+            // ================= v5.02 [CG] CONNECTION GOVERNOR =================
+            // Adaptive fail-closed hold ladder for REAL disconnections. Escalation:
+            // 15s -> 30s -> 60s -> 120s -> 300s on consecutive Disconnected retcodes;
+            // a confirmed fill (ConnHealed) fully resets the ladder; an expired hold
+            // self-clears on the next account refresh (no flapping: the platform
+            // suspends a disconnected cBot anyway - this only polices send retcodes).
+            private void ConnFault()
+            {
+                _connFaults++;
+                int[] ladder = { 15, 30, 60, 120, 300 };         // seconds, fail-closed
+                int idx = (_connFaults <= ladder.Length) ? (_connFaults - 1) : (ladder.Length - 1);
+                _connHoldUntil = TimeCurrent().AddSeconds(ladder[idx]);
+                string since = (_connLastOk > MqlTime.FromUnix(0))
+                    ? " lastFill=" + MqlString.IntegerToString((long)(TimeCurrent() - _connLastOk).TotalSeconds) + "s ago"
+                    : " (no confirmed fill this run)";
+                DiagLog(ElsConstants.DIAG_SYS, "-", MqlString.StringFormat(
+                    "v5.02 CONNECTION GOVERNOR: Disconnected retcode #%d - gate CLOSED %d s (ladder 15/30/60/120/300, healed by a confirmed fill)%s",
+                    _connFaults, ladder[idx], since));
+            }
+
+            private void ConnHealed()
+            {
+                if (_connFaults == 0 && _connHoldUntil <= MqlTime.FromUnix(0)) return;   // nothing to heal
+                _connFaults = 0;
+                _connHoldUntil = MqlTime.FromUnix(0);
+                _connLastOk = TimeCurrent();
+                DiagLog(ElsConstants.DIAG_SYS, "-", "v5.02 CONNECTION GOVERNOR: confirmed fill - gate OPEN (ladder reset)");
+            }
+
             private void DiagLog(int sev, string sym, string msg)
             {
                 if (!InpDiagEnabled && sev != ElsConstants.DIAG_ERR) return;

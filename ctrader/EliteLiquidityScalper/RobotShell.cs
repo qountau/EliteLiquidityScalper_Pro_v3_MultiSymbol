@@ -44,7 +44,7 @@ namespace EliteLiquidityScalper
             _log = new MqlLog(this);
 
             // MQL5:15052 OnInit — version guard banner first (v4.61 deployment guard).
-            _log.Print("ELS3 v5.01-cT: EliteLiquidityScalper Pro v3 MultiSymbol (cTrader port) starting.");
+            _log.Print("ELS3 v5.03-cT: EliteLiquidityScalper Pro v3 MultiSymbol (cTrader port) starting.");
             _log.Print(MqlString.StringFormat("ELS3 VERSION GUARD: executing cBot '%s' on %s %s | cTrader build parity target: MT5 v501",
                 "EliteLiquidityScalperProV3", Symbol.Name, Chart.TimeFrame.ToString()));
 
@@ -67,6 +67,16 @@ namespace EliteLiquidityScalper
             }
 
             RefreshAccountSnapshot();
+
+            // v5.03 [CG] GATE SELF-TEST: proves within the first seconds of the log
+            // that this build carries the Connection-Governor fix. v5.01 shipped a
+            // dead _connected writer: conn=0 forever -> REJ_BROKER on every valid
+            // setup -> 0 orders sent. If this line prints CLOSED on a live session,
+            // the fixed build is NOT the one running - redeploy.
+            _log.Print(MqlString.StringFormat(
+                "ELS3 v5.03 GATE SELF-TEST: broker gate conn=%s acct=%s -> %s (expect OPEN on a live session)",
+                _connected ? "1" : "0", _accountReady ? "1" : "0",
+                (_connected && _accountReady) ? "OPEN" : "CLOSED"));
 
             // MODULE INIT SEQUENCE (each module's Init is implemented in its own file):
             //   01 ProfileAudit  02 Universe/aliases  03 SymbolContexts+data  04 Files/state
@@ -140,11 +150,18 @@ namespace EliteLiquidityScalper
         }
 
         // ---- account snapshot ----
+        // v5.02 [CG]: single writer for the check-1 gate flags. cTrader runs a
+        // cBot only on a live session and suspends it on connection loss (no
+        // MQL5 TERMINAL_CONNECTED twin exists - SR-045 parity note), so a usable
+        // account snapshot IS the "terminal connected" truth. A positive
+        // balance/equity/freeMargin means the snapshot is real, not a cold boot.
         private void RefreshAccountSnapshot()
         {
             _equity = Account.Equity;
             _balance = Account.Balance;
             _freeMargin = Account.FreeMargin;
+            _connected = true;                                   // account truth: session is live
+            _accountReady = (_balance > 0.0 || _equity > 0.0 || _freeMargin > 0.0);
         }
 
         // ---- module attachment points (implemented per-module in later drops) ----

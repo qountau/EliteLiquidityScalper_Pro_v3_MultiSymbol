@@ -1335,6 +1335,7 @@ namespace EliteLiquidityScalper
                 _lastSendRetcode = TRADE_RETCODE_DONE;
                 _lastSendError = "";
                 _lastOrderTicket = (res.Position != null) ? (ulong)res.Position.Id : (ulong)0;
+                ConnHealed();                                  // v5.02 [CG]: confirmed fill = gate re-open
                 return true;
             }
             // Error map (ErrorCode ref: TechnicalError/BadVolume/NoMoney/
@@ -1346,7 +1347,10 @@ namespace EliteLiquidityScalper
                 case ErrorCode.NoMoney: _lastSendRetcode = TRADE_RETCODE_NO_MONEY; _lastSendError = " cT:NoMoney"; break;
                 case ErrorCode.MarketClosed: _lastSendRetcode = TRADE_RETCODE_MARKET_CLOSED; _lastSendError = " cT:MarketClosed"; break;
                 case ErrorCode.BadVolume: _lastSendRetcode = TRADE_RETCODE_INVALID_VOLUME; _lastSendError = " cT:BadVolume"; break;
-                case ErrorCode.Disconnected: _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected"; break;
+                case ErrorCode.Disconnected:
+                    _lastSendRetcode = TRADE_RETCODE_CONNECTION; _lastSendError = " cT:Disconnected";
+                    ConnFault();                              // v5.02 [CG]: escalate the adaptive hold ladder
+                    break;
                 case ErrorCode.EntityNotFound: _lastSendRetcode = TRADE_RETCODE_INVALID; _lastSendError = " cT:EntityNotFound"; break;
                 default: _lastSendRetcode = TRADE_RETCODE_ERROR; _lastSendError = " cT:TechnicalError"; break;
             }
@@ -1370,12 +1374,13 @@ namespace EliteLiquidityScalper
                 if (res.Error == ErrorCode.NoMoney) ecLeg = "NoMoney";
                 else if (res.Error == ErrorCode.MarketClosed) ecLeg = "MarketClosed";
                 else if (res.Error == ErrorCode.BadVolume) ecLeg = "BadVolume";
-                else if (res.Error == ErrorCode.Disconnected) ecLeg = "Disconnected";
+                else if (res.Error == ErrorCode.Disconnected) { ecLeg = "Disconnected"; ConnFault(); }
                 else if (res.Error == ErrorCode.EntityNotFound) ecLeg = "EntityNotFound";
                 DiagLog(ElsConstants.DIAG_ERR, "-", "V76 burst slice FAILED cT:" + ecLeg +
                       " (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
                 return;
             }
+            ConnHealed();                                  // v5.02 [CG]: confirmed async fill = gate re-open
             if (InpVerboseLogs)
                 _log.Print("ELS3 EXEC: V76 burst slice filled (sequence " + MqlString.IntegerToString(_asyncCookie) + ")");
         }
